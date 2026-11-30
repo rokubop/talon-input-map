@@ -307,6 +307,23 @@ def test_input_map_now_modifier():
     assert executed == ["immediate", "combo"], f"Failed: unexpected execution order, got {executed}"
     print("  ✓ Combo still executes after :now")
 
+    # An input that makes no combo: the prefix already fired, only the input runs
+    executed.clear()
+    test_config["ah"] = ("ah", lambda: executed.append("ah"))
+    input_map = InputMap()
+    input_map.setup(test_config)
+    input_map.execute("pop")
+    input_map.execute("ah")
+    assert executed == ["immediate", "ah"], f"Failed: :now fired again before ah, got {executed}"
+    print("  ✓ :now doesn't fire again when another input follows")
+
+    # The window closing with no combo fires nothing more
+    executed.clear()
+    input_map.execute("pop")
+    input_map._delayed_combo_execute()
+    assert executed == ["immediate"], f"Failed: :now fired again as its window closed, got {executed}"
+    print("  ✓ :now doesn't fire again when its window closes")
+
     print()
 
 def test_input_map_continuous_pairs():

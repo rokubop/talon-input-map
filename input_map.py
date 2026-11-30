@@ -288,7 +288,8 @@ class InputMap():
         # Try conditional first, fall through to unconditional
         if self.has_conditions and self._dispatch_conditional(pending, self.delayed_conditional):
             return
-        if pending not in self.delayed_commands:
+        # A ":now" prefix fired on arrival: its window closing fires nothing
+        if pending not in self.delayed_commands or pending in self.immediate_commands:
             return
         action_tuple = self.delayed_commands[pending]
         command = action_tuple[0]
