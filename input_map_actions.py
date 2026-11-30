@@ -376,6 +376,16 @@ class Actions:
         """
         input_map_run(job, source)
 
+    def input_map_run_event(call: object):
+        """
+        Tell listeners about an input or a mode change: `call()` takes no
+        arguments. Handed over as the input is recognized, before its
+        binding runs. The default runs it here. A package overrides this
+        to run listeners on a thread of its own, in order, so a slow
+        listener never holds a binding.
+        """
+        call()
+
     def input_map_scheduler() -> object:
         """
         What runs input-map's delayed fires, None for Talon's cron. A package

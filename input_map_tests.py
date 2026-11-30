@@ -574,22 +574,21 @@ def test_channel_events():
         events.append((event.input, event.label))
 
     test_config = {
-        "pop": ("Click", lambda: None),
+        "pop": ("Click", lambda: events.append("bound")),
     }
 
     channel_register("test_events", test_config)
     channel_event_register("test_events", on_input)
 
     channel_handle("test_events", "pop")
-    assert len(events) == 1, f"Failed: event not triggered, got {events}"
-    assert events[0] == ("pop", "Click"), f"Failed: wrong event data, got {events}"
-    print("  ✓ Event callback triggered")
+    assert events == [("pop", "Click"), "bound"], f"Failed: want the event, then the binding, got {events}"
+    print("  ✓ Event callback triggered, before the binding")
 
     # Unregister and verify no more events
     channel_event_unregister("test_events", on_input)
     events.clear()
     channel_handle("test_events", "pop")
-    assert len(events) == 0, f"Failed: event still triggered after unregister, got {events}"
+    assert events == ["bound"], f"Failed: event still triggered after unregister, got {events}"
     print("  ✓ Event callback unregistered")
 
     channel_unregister("test_events")
@@ -3156,7 +3155,7 @@ def test_run_raising_binding():
         with contextlib.redirect_stdout(printed):
             channel_handle(channel, "pop")
         assert "from the binding" in printed.getvalue(), f"Failed: got {printed.getvalue()}"
-        assert heard == ["pop"], f"Failed: the event after it was dropped, got {heard}"
+        assert heard == ["pop"], f"Failed: the event was dropped, got {heard}"
         assert getattr(input_map_parse._local, "fires", None) is None, "Failed: fires left set"
         channel_handle(channel, "hiss")
         assert heard == ["pop", "hiss", "hiss"], f"Failed: got {heard}"
@@ -3180,7 +3179,7 @@ def test_run_raising_binding():
             assert False, "Failed: the BaseException wasn't raised"
         except Stop:
             pass
-        assert heard == ["pop"], f"Failed: the event after it was dropped, got {heard}"
+        assert heard == ["pop"], f"Failed: the event was dropped, got {heard}"
         assert getattr(input_map_parse._local, "fires", None) is None, "Failed: fires left set"
         channel_handle(channel, "hiss")
         assert heard == ["pop", "hiss", "hiss"], f"Failed: got {heard}"

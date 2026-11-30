@@ -30,6 +30,7 @@ from .input_map_parse import (
     state_lock,
     locked,
     fire,
+    run_event,
     run_job,
     after,
     cancel,
@@ -102,7 +103,8 @@ class InputMap():
 
     def _trigger_event(self, input: str, label: str):
         """Trigger event using custom callback if provided, otherwise use global.
-        Listeners hear it once the lookup lets go of the lock, after the binding."""
+        Fired as the input is recognized, before its binding. Listeners hear it
+        once the lookup lets go of the lock, through `input_map_run_event`."""
         event = InputMapEvent(
             type="input",
             mode=self.current_mode,
@@ -110,7 +112,7 @@ class InputMap():
             label=label,
         )
         trigger = self._event_trigger or input_map_event_trigger
-        fire(lambda: trigger(event))
+        fire(lambda: run_event(lambda: trigger(event)))
 
     def _hold_start(self, base: str) -> bool:
         """A start of an input with 'dur>=N' stages. Starts while already held,
@@ -139,8 +141,8 @@ class InputMap():
         if self._holds.get(base) is not hold:
             return
         hold["fired"] = True
-        action[1]()
         self._trigger_event(base, action[0])
+        action[1]()
 
     def _end_hold(self, base: str) -> bool:
         """End the hold. True if a stage fired, so its stop should."""
@@ -295,9 +297,9 @@ class InputMap():
         command = action_tuple[0]
         action_func = action_tuple[1]
         throttled = self._throttle_busy.get(pending)
-        action_func()
         if not throttled:
             self._trigger_event(pending, command)
+        action_func()
 
     def _delayed_potential_combo(self):
         if self.combo_job:
@@ -326,9 +328,9 @@ class InputMap():
                 command = action_tuple[0]
                 action_func = action_tuple[1]
                 throttled = self._throttle_busy.get(input_chain)
-                action_func()
                 if not throttled:
                     self._trigger_event(input_chain, command)
+                action_func()
                 return True
         return False
 
@@ -370,9 +372,9 @@ class InputMap():
                 command = action[0]
                 action_func = action[1]
                 throttled = self._throttle_busy.get(chain)
-                action_func()
                 if not throttled:
                     self._trigger_event(chain, command)
+                action_func()
 
             self._edge_debounce_jobs[input_chain] = _after(
                 f"{self.edge_debounce_ms}ms", _apply_transition
@@ -383,9 +385,9 @@ class InputMap():
         command = matched_action[0]
         action_func = matched_action[1]
         throttled = self._throttle_busy.get(input_chain)
-        action_func()
         if not throttled:
             self._trigger_event(input_chain, command)
+        action_func()
         return True
 
     def _dispatch_conditional(self, input_chain: str, conditional_dict: dict) -> bool:
@@ -420,9 +422,9 @@ class InputMap():
                 command = action_tuple[0]
                 action_func = action_tuple[1]
                 throttled = self._throttle_busy.get(input_chain)
-                action_func()
                 if not throttled:
                     self._trigger_event(input_chain, command)
+                action_func()
                 return True
         return False
 
@@ -441,9 +443,8 @@ class InputMap():
         for pattern, action in pattern_dict.items():
             variables = match_variable_pattern(input_chain, pattern)
             if variables is not None:
+                self._trigger_event(pattern, action[0])
                 execute_variable_action(action, variables)
-                command = action[0]
-                self._trigger_event(pattern, command)
                 return True
         return False
 
@@ -471,9 +472,9 @@ class InputMap():
         action_func = action_tuple[1]
         try:
             throttled = self._throttle_busy.get(input_name)
-            action_func()
             if not throttled:
                 self._trigger_event(combo_chain, command)
+            action_func()
 
             # if our combo ends in a continuous input, we should force
             # a throttle so there is clear separation between the combo
@@ -504,9 +505,9 @@ class InputMap():
         # Clear state before executing to prevent race conditions with rapid input
         self.combo_chain = ""
         self.pending_combo = None
-        action_func()
         if not throttled:
             self._trigger_event(input, command)
+        action_func()
 
     def _could_be_variable_pattern_start(self, combo_chain: str) -> bool:
         """Check if the current combo chain could be the start of a variable pattern"""
@@ -819,10 +820,8 @@ def input_map_event_trigger(event: InputMapEvent):
 
 def _mode_changed(mode: str):
     """Listeners hear it once the lock is let go"""
-    fire(lambda: input_map_event_trigger(InputMapEvent(
-        type="mode_change",
-        mode=mode,
-    )))
+    event = InputMapEvent(type="mode_change", mode=mode)
+    fire(lambda: run_event(lambda: input_map_event_trigger(event)))
 
 def input_map_mode_get() -> str:
     with state_lock:

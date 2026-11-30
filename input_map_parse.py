@@ -429,6 +429,7 @@ _local = threading.local()
 # Swapped by tests
 _run_coroutine = lambda coroutine: actions.user.input_map_run_coroutine(coroutine)
 _run_job = lambda job, source: actions.user.input_map_run(job, source)
+_run_event = lambda call: actions.user.input_map_run_event(call)
 
 def _schedule_after(ms: int, fn):
     """`fn` in `ms`, by `input_map_scheduler()`, cron when None. The job
@@ -449,6 +450,11 @@ def run_job(job, source: str):
     """`job` through `input_map_run`: "input" for a handle call, "timer" for
     a delayed fire of input-map's own"""
     _run_job(lambda: _as_job(job), source)
+
+def run_event(call):
+    """Listeners hearing an input or a mode change, through
+    `input_map_run_event`"""
+    _run_event(call)
 
 def _as_job(job):
     """`job()`, on whatever thread runs it, marked as a job running there"""
