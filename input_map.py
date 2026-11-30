@@ -3,7 +3,7 @@ Core InputMap class and runtime execution logic (hot path).
 """
 import time
 from dataclasses import dataclass
-from talon import Module, actions, settings
+from talon import Module, actions, cron, settings
 
 
 EVENT_TYPES = {
@@ -771,6 +771,11 @@ _context_map = lambda: actions.user.input_map()
 def input_map_run(job, source: str):
     """`input_map_run`'s default: the job here, on the thread that handed it over"""
     job()
+
+def input_map_run_event(call):
+    """`input_map_run_event`'s default: on cron, so a binding never waits on
+    a listener"""
+    cron.after("0ms", call)
 
 def input_map_run_coroutine(coroutine):
     print(f"input_map: async def {coroutine.__qualname__} didn't run: no package here runs async bindings")

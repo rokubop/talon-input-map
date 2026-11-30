@@ -11,6 +11,7 @@ from .input_map import (
     input_map_get,
     input_map_reset,
     input_map_run_coroutine,
+    input_map_run_event,
     input_map_run,
     InputMapEvent,
     EVENT_TYPES,
@@ -380,11 +381,11 @@ class Actions:
         """
         Tell listeners about an input or a mode change: `call()` takes no
         arguments. Handed over as the input is recognized, before its
-        binding runs. The default runs it here. A package overrides this
-        to run listeners on a thread of its own, in order, so a slow
-        listener never holds a binding.
+        binding runs. The default runs it on cron, so a slow listener never
+        holds a binding. A package overrides this to run listeners on a
+        thread of its own, in order.
         """
-        call()
+        input_map_run_event(call)
 
     def input_map_scheduler() -> object:
         """

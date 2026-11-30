@@ -2738,7 +2738,8 @@ def _handed_off():
 def _jobs_here():
     """input_map_run's default, whatever a package overrides it with: each
     job runs where it's handed over. Never from inside itself, as Talon
-    never calls an action from inside itself"""
+    never calls an action from inside itself. Listeners hear in place too,
+    so a test reads what they heard at once"""
     running = threading.local()
     def run(job, source):
         if getattr(running, "on", False):
@@ -2748,12 +2749,12 @@ def _jobs_here():
             job()
         finally:
             running.on = False
-    saved = input_map_parse._run_job
-    input_map_parse._run_job = run
+    saved = input_map_parse._run_job, input_map_parse._run_event
+    input_map_parse._run_job, input_map_parse._run_event = run, lambda call: call()
     try:
         yield
     finally:
-        input_map_parse._run_job = saved
+        input_map_parse._run_job, input_map_parse._run_event = saved
 
 @contextlib.contextmanager
 def _jobs_kept(inputs_here: bool = False):
@@ -3140,6 +3141,31 @@ def test_run_handle_job():
 
     print()
 
+def test_listeners_on_cron_by_default():
+    print("Testing listeners hear on cron by default...")
+
+    channel = "_test_listeners_cron"
+    heard = []
+    saved = input_map_parse._run_event
+    input_map_parse._run_event = input_map_core.input_map_run_event
+    channel_register(channel, {"pop": ("Click", lambda: heard.append("bound"))})
+    channel_event_register(channel, lambda event: heard.append((event.input, threading.current_thread())))
+    try:
+        channel_handle(channel, "pop")
+        assert heard == ["bound"], f"Failed: the binding waited on a listener, got {heard}"
+        deadline = time.monotonic() + 2
+        while len(heard) < 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert len(heard) == 2 and heard[1][0] == "pop", f"Failed: got {heard}"
+        assert heard[1][1] is not threading.current_thread(), "Failed: heard on the input's thread"
+    finally:
+        input_map_parse._run_event = saved
+        channel_unregister(channel)
+        _channel_callbacks.pop(channel, None)
+    print("  ✓ The binding runs at once, the listener hears soon after, off its thread")
+
+    print()
+
 def test_run_raising_binding():
     print("Testing a binding that raises...")
 
@@ -3388,6 +3414,7 @@ def _run_tests():
     test_run_cancel_while_due_waits()
     test_run_timed_on_arrival()
     test_run_handle_job()
+    test_listeners_on_cron_by_default()
     test_run_raising_binding()
 
     failed = run_key_behavior_tests()
