@@ -414,7 +414,8 @@ def key_options(key: str) -> dict:
 # window.
 #
 # A delayed fire of input-map's own (`after`) keeps its deadline. It looks up
-# on cron when it's due. Cron can be late, held by a slow binding or game
+# when it's due, on cron or the clock `input_map_scheduler` gives. Either can
+# be late, held by a slow binding or game
 # step, so any lookup that finds a fire overdue, due before its own time,
 # runs that fire's lookup first, in deadline order. The next input never
 # cancels a fire that was due before it arrived, nor joins it into a combo.
@@ -428,8 +429,21 @@ _local = threading.local()
 # Swapped by tests
 _run_coroutine = lambda coroutine: actions.user.input_map_run_coroutine(coroutine)
 _run_job = lambda job, source: actions.user.input_map_run(job, source)
-_cron_after = lambda ms, fn: cron.after(ms, fn)
-_cron_cancel = lambda job: cron.cancel(job)
+
+def _schedule_after(ms: int, fn):
+    """`fn` in `ms`, by `input_map_scheduler()`, cron when None. The job
+    keeps what made it, to cancel by."""
+    by = actions.user.input_map_scheduler()
+    if by is None:
+        return None, cron.after(f"{ms}ms", fn)
+    return by, by.after(ms, fn)
+
+def _schedule_cancel(job):
+    by, inner = job
+    if by is None:
+        cron.cancel(inner)
+    else:
+        by.cancel(inner)
 
 def run_job(job, source: str):
     """`job` through `input_map_run`: "input" for a handle call, "timer" for
@@ -499,9 +513,9 @@ def locked(fn, at: float = None):
 # Delayed fires
 
 class Timer:
-    """A delayed fire of input-map's own, on Talon's cron. It runs once:
-    when due on cron, or sooner from a lookup that finds it overdue. A
-    cancel holds even once cron has fired it, until its lookup has the
+    """A delayed fire of input-map's own, on its scheduler. It runs once:
+    when due, or sooner from a lookup that finds it overdue. A cancel
+    holds even once the scheduler has fired it, until its lookup has the
     lock."""
     __slots__ = ("deadline", "lookup", "fires_bindings", "cancelled", "job", "order")
 
@@ -530,17 +544,18 @@ def after(ms, fn, fires_bindings: bool = True) -> Timer:
     timer = Timer(now() + ms / 1000, fn, fires_bindings, next(_timer_order))
     heapq.heappush(_timers, timer)
     left_ms = max(0, math.ceil((timer.deadline - time.monotonic()) * 1000))
-    timer.job = _cron_after(f"{left_ms}ms", lambda: _due(timer))
+    timer.job = _schedule_after(left_ms, lambda: _due(timer))
     return timer
 
 def cancel(timer):
     """Under the lock. A timer's lookup still to run does nothing."""
     if timer:
         timer.cancelled = True
-        _cron_cancel(timer.job)
+        if timer.job is not None:
+            _schedule_cancel(timer.job)
 
 def _due(timer):
-    """On cron, when `timer` is due: it and every fire due before it,
+    """When `timer` is due: it and every fire due before it,
     overdue, in deadline order, then what they fired"""
     locked(lambda: None, at=max(time.monotonic(), timer.deadline))
 

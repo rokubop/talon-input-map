@@ -368,13 +368,21 @@ class Actions:
         input-map's lock, then runs those bindings outside it, the input
         timed when it was handed over. "timer" for a delayed fire of
         input-map's own, a combo's, a debounce's, a hold stage's: its
-        lookup ran when it was due, on cron, or first in the lookup that
+        lookup ran when it was due, by its scheduler, or first in the lookup that
         found it overdue, and the job runs the bindings it fired. The
         default runs it here. A package
         overrides this to run jobs on threads of its own, keeping each
         source's jobs in order.
         """
         input_map_run(job, source)
+
+    def input_map_scheduler() -> object:
+        """
+        What runs input-map's delayed fires, None for Talon's cron. A package
+        with a clock of its own overrides it: after(ms, fn) gives a job,
+        cancel(job). fn may run on any thread.
+        """
+        return None
 
     def input_map_run_coroutine(coroutine: object):
         """
