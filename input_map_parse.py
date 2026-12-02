@@ -3,10 +3,8 @@ Parsing, validation, and categorization for input_map.
 This module handles setup-time processing (cold path).
 """
 import re
-import heapq
 import inspect
 import functools
-import itertools
 import math
 import threading
 import time
@@ -410,17 +408,13 @@ def key_options(key: str) -> dict:
 # Each input is one job through `input_map_run(job, source)`, which a package
 # can override to run jobs on threads of its own: its lookup, then what it
 # fires. An input is timed when it arrives, on the thread that hands it over
-# (`at`), not when its job runs: its duration, its mode's age, a combo's
-# window.
+# (`at`), not when its job runs: its duration and its mode's age.
 #
-# A delayed fire of input-map's own (`after`) looks up when its timer runs, on
-# cron or the clock `input_map_scheduler` gives, never sooner from a later
-# input. An input's time is when it arrived, after whatever held it up, so
-# deciding a window from it would let a stall change what was meant. A late
-# timer keeps its window open as long.
-# The bindings a fire fires are a "timer" job. One run inside a job already
-# running runs its bindings in that job: Talon never calls an action from
-# inside itself, so it can't be a job of its own.
+# A delayed fire of input-map's own (`after`, a window's end) is set when its
+# lookup runs and looks up when its own timer runs, on cron or the clock
+# `input_map_scheduler` gives. Never sooner from a later input or another
+# timer: a stall that holds up the inputs then holds up the window too, so
+# the same spacing reads the same. Its bindings are a "timer" job.
 
 state_lock = threading.RLock()
 _local = threading.local()
@@ -465,8 +459,8 @@ def _as_job(job):
         _local.job = was
 
 def now() -> float:
-    """The time of what's looked up on this thread: an input's arrival, a
-    delayed fire's deadline. Outside a lookup, `time.monotonic()`."""
+    """The time of what's looked up on this thread: an input's arrival, or
+    when a delayed fire ran. Outside a lookup, `time.monotonic()`."""
     at = getattr(_local, "at", None)
     return time.monotonic() if at is None else at
 
@@ -517,39 +511,27 @@ def locked(fn, at: float = None):
 
 class Timer:
     """A delayed fire of input-map's own, on its scheduler. It runs once,
-    when its scheduled run comes, never sooner from a later input: an
-    input is timed when it arrives, after whatever held it up, so a window
-    decided from it would let a stall change what was meant. A late
-    scheduler keeps the window open as long. A cancel holds even once the
-    scheduler has fired it, until its lookup has the lock."""
-    __slots__ = ("deadline", "lookup", "fires_bindings", "cancelled", "job", "order")
+    when its own scheduled run comes: never sooner from a later input or
+    another timer's run. Its window counts from when the lookup that set
+    it ran, so a stall before that lookup moves the window with the inputs
+    behind it. A cancel holds even once the scheduler has fired it, until
+    its lookup has the lock."""
+    __slots__ = ("lookup", "fires_bindings", "cancelled", "job")
 
-    def __init__(self, deadline: float, lookup, fires_bindings: bool, order: int):
-        self.deadline = deadline
+    def __init__(self, lookup, fires_bindings: bool):
         self.lookup = lookup
         self.fires_bindings = fires_bindings
         self.cancelled = False
         self.job = None
-        self.order = order
-
-    def __lt__(self, other):
-        return (self.deadline, self.order) < (other.deadline, other.order)
-
-# Delayed fires not yet run or dropped, by deadline. Under the lock.
-_timers = []
-_timer_order = itertools.count()
 
 def after(ms, fn, fires_bindings: bool = True) -> Timer:
-    """Under the lock: `fn()` under the lock `ms` after what's looked up now
-    (`now`), unless cancelled first (`cancel`). The bindings it fires are a
-    "timer" job through `input_map_run`. One that only changes state fires
-    none."""
+    """Under the lock: `fn()` under the lock `ms` from now, unless cancelled
+    first (`cancel`). The bindings it fires are a "timer" job through
+    `input_map_run`. One that only changes state fires none."""
     if isinstance(ms, str):
         ms = float(ms[:-2]) if ms.endswith("ms") else float(ms[:-1]) * 1000
-    timer = Timer(now() + ms / 1000, fn, fires_bindings, next(_timer_order))
-    heapq.heappush(_timers, timer)
-    left_ms = max(0, math.ceil((timer.deadline - time.monotonic()) * 1000))
-    timer.job = _schedule_after(left_ms, lambda: _due(timer))
+    timer = Timer(fn, fires_bindings)
+    timer.job = _schedule_after(max(0, math.ceil(ms)), lambda: _due(timer))
     return timer
 
 def cancel(timer):
@@ -560,34 +542,28 @@ def cancel(timer):
             _schedule_cancel(timer.job)
 
 def _due(timer):
-    """When `timer`'s scheduled run comes: it and every fire due by now,
-    in deadline order, then what they fired"""
-    at = max(time.monotonic(), timer.deadline)
-    locked(lambda: _run_due(at), at=at)
+    """When `timer`'s scheduled run comes: its lookup, then what it fired"""
+    locked(lambda: _run(timer))
 
-def _run_due(at: float):
-    """Under the lock: the lookup of each fire due by `at`, in deadline
-    order, each timed at its deadline. Its bindings go out as a "timer"
-    job once the lock is let go. Inside a job already running they run
-    in it."""
-    while _timers and _timers[0].deadline <= at:
-        timer = heapq.heappop(_timers)
-        if timer.cancelled:
-            continue
-        timer.cancelled = True
-        fires, before = [], (_local.fires, _local.at)
-        _local.fires, _local.at = fires, timer.deadline
-        try:
-            timer.lookup()
-        except Exception:
-            print(f"input_map: a delayed fire raised:\n{traceback.format_exc()}")
-        finally:
-            _local.fires, _local.at = before
-        if fires and timer.fires_bindings and not getattr(_local, "job", False):
-            fire(lambda fires=fires: run_job(lambda: _run_fires(fires), "timer"))
-        else:
-            for call in fires:
-                fire(call)
+def _run(timer):
+    """Under the lock: `timer`'s lookup. Its bindings go out as one "timer"
+    job once the lock is let go."""
+    if timer.cancelled:
+        return
+    timer.cancelled = True
+    fires, before = [], _local.fires
+    _local.fires = fires
+    try:
+        timer.lookup()
+    except Exception:
+        print(f"input_map: a delayed fire raised:\n{traceback.format_exc()}")
+    finally:
+        _local.fires = before
+    if fires and timer.fires_bindings:
+        fire(lambda: run_job(lambda: _run_fires(fires), "timer"))
+    else:
+        for call in fires:
+            fire(call)
 
 def _call_binding(fn, args, kwargs):
     result = fn(*args, **kwargs)

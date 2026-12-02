@@ -3044,6 +3044,26 @@ def test_run_window_ends_when_its_timer_runs():
     assert calls == ["pop", "pop"], f"Failed: got {calls}"
     print("  ✓ Once its timer has run, the next pop is a pop of its own")
 
+    calls.clear()
+    input_map, printed = _load({
+        "sh:th_100": ("jump", lambda: calls.append("jump")),
+        "pop": ("pop", lambda: calls.append("pop")),
+        "pop pop": ("double", lambda: calls.append("double")),
+    })
+    _assert_clean(printed)
+    input_map.combo_window = "30ms"
+    with _scheduler_held() as runs:
+        input_map.execute("sh")
+        throttle = len(runs)
+        actions.sleep("120ms")
+        input_map.execute("pop")
+        for run in runs[throttle:]:
+            run()
+        assert calls == ["jump", "pop"], f"Failed: got {calls}"
+        input_map.execute("sh")
+        assert calls == ["jump", "pop"], f"Failed: another window's timer ended the throttle, got {calls}"
+    print("  ✓ Another window's timer running leaves the throttle open")
+
     print()
 
 def test_run_cancel_while_due_waits():

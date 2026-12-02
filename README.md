@@ -166,9 +166,9 @@ A binding runs once input-map has decided everything about its input. So a bindi
 
 Listeners hear an input's event after its bindings, on the thread its job runs on: in place by default, or wherever a package's `input_map_run` runs it.
 
-An input is timed when it arrives, when `input_map_handle` is called, even if its job runs later: its duration, its mode's age, the combo window.
+An input is timed when it arrives, when `input_map_handle` is called, even if its job runs later: its duration and its mode's age.
 
-Delayed fires (a throttle's end, a combo's, a debounce's, a hold stage's, an edge debounce's) are decided when their timer runs, on Talon's cron or the scheduler a package gives (`input_map_scheduler`), and the bindings they fire are a job with `source` "timer". A later input never decides one early. An input is timed when it arrives, after whatever held it up, so a stall that delayed it would otherwise change what it means: a parrot echo of one sound pushed past a throttle, two jumps from one sound. If the scheduler runs late, the window stays open as long, as the input was likely held up too. A mode switch drops a combo's or an edge debounce's fire still waiting.
+Windows (a throttle, a combo, a debounce, a hold stage, an edge debounce) count from when the input that opened them is looked up, and end when their own timer runs, on Talon's cron or the scheduler a package gives (`input_map_scheduler`). Never sooner from a later input or another window's timer. A stall that holds up the inputs holds up the window as long, so the same spacing reads the same: a parrot echo of one sound stays inside its throttle. The bindings a window fires are a job with `source` "timer". A mode switch drops a combo's or an edge debounce's fire still waiting.
 
 **Combo**
 ```talon
