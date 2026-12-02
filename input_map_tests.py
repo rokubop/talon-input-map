@@ -3001,15 +3001,24 @@ def test_lock_lookup_reads_one_mode():
 
     print()
 
-def _cron_held(from_ms: int, for_ms: int) -> threading.Event:
-    """Talon's cron busy `for_ms` from `from_ms` on, as a slow binding or
-    game step holds it. Set the event to free it sooner."""
-    free = threading.Event()
-    cron.after(f"{from_ms}ms", lambda: free.wait(for_ms / 1000))
-    return free
+@contextlib.contextmanager
+def _scheduler_held():
+    """input-map's scheduler held: each timer's run waits in the list it
+    gives until the test runs it. What's left runs at the end."""
+    runs = []
+    real_after, real_cancel = input_map_parse._schedule_after, input_map_parse._schedule_cancel
+    input_map_parse._schedule_after = lambda ms, fn: (runs.append(fn), ("held", fn))[1]
+    # A cancelled timer's run does nothing: its flag decides
+    input_map_parse._schedule_cancel = lambda job: None
+    try:
+        yield runs
+    finally:
+        input_map_parse._schedule_after, input_map_parse._schedule_cancel = real_after, real_cancel
+        while runs:
+            runs.pop(0)()
 
-def test_run_overdue_fire_decided_first():
-    print("Testing a delayed fire cron runs late, decided by the next input first...")
+def test_run_window_ends_when_its_timer_runs():
+    print("Testing a window ends when its timer runs, never decided early by a later input...")
 
     calls = []
     input_map, printed = _load({
@@ -3018,37 +3027,22 @@ def test_run_overdue_fire_decided_first():
     })
     _assert_clean(printed)
     input_map.combo_window = "300ms"
-    free = _cron_held(200, 400)
-    try:
+    with _scheduler_held():
         input_map.execute("pop")
         actions.sleep("450ms")
-        assert calls == [], f"Failed: cron was busy, got {calls}"
         input_map.execute("pop")
-        assert calls == ["pop"], f"Failed: the first pop's fire wasn't decided first, got {calls}"
-    finally:
-        free.set()
-    actions.sleep("500ms")
-    assert calls == ["pop", "pop"], f"Failed: got {calls}"
-    print("  ✓ A second pop past the window, cron late: two pops, never a combo")
+        assert calls == ["double"], f"Failed: the window was decided before its timer ran, got {calls}"
+    assert calls == ["double"], f"Failed: got {calls}"
+    print("  ✓ A second pop past the window, its timer not run yet: the combo")
 
     calls.clear()
-    input_map, printed = _load({
-        "hiss:dur>=100": ("stage", lambda: calls.append("stage")),
-        "hiss_stop": ("stop", lambda: calls.append("stop")),
-    })
-    _assert_clean(printed)
-    free = _cron_held(50, 350)
-    try:
-        input_map.execute("hiss")
-        actions.sleep("250ms")
-        assert calls == [], f"Failed: cron was busy, got {calls}"
-        input_map.execute("hiss_stop")
-        assert calls == ["stage", "stop"], f"Failed: got {calls}"
-    finally:
-        free.set()
-    actions.sleep("150ms")
-    assert calls == ["stage", "stop"], f"Failed: got {calls}"
-    print("  ✓ A stop past a hold stage's time, cron late: the stage, then the stop")
+    with _scheduler_held() as runs:
+        input_map.execute("pop")
+        runs.pop(0)()
+        assert calls == ["pop"], f"Failed: got {calls}"
+        input_map.execute("pop")
+    assert calls == ["pop", "pop"], f"Failed: got {calls}"
+    print("  ✓ Once its timer has run, the next pop is a pop of its own")
 
     print()
 
@@ -3072,6 +3066,29 @@ def test_run_cancel_while_due_waits():
     actions.sleep("100ms")
     assert calls == ["combo"], f"Failed: got {calls}"
     print("  ✓ A cluck that arrived inside the window makes the combo, and the fire does nothing")
+
+    print()
+
+def test_throttle_ends_on_its_own_timer():
+    print("Testing a throttle's window ends when its own timer runs, not from a later input...")
+
+    calls = []
+    input_map, printed = _load({
+        "sh:th_90": ("jump", lambda: calls.append("jump")),
+    })
+    _assert_clean(printed)
+    with _scheduler_held() as resets:
+        input_map.execute("sh")
+        assert calls == ["jump"], f"Failed: got {calls}"
+        actions.sleep("120ms")
+        input_map.execute("sh")
+        assert calls == ["jump"], f"Failed: an echo past 90ms jumped before the reset ran, got {calls}"
+        print("  ✓ An input past the window, its reset not run yet: still throttled")
+        assert len(resets) == 1, f"Failed: expected one reset scheduled, got {len(resets)}"
+        resets.pop()()
+        input_map.execute("sh")
+        assert calls == ["jump", "jump"], f"Failed: got {calls}"
+        print("  ✓ Once the reset runs, the next input fires")
 
     print()
 
@@ -3410,8 +3427,9 @@ def _run_tests():
     test_run_timer_decided_when_due()
     test_lock_mode_switch_from_a_binding()
     test_lock_lookup_reads_one_mode()
-    test_run_overdue_fire_decided_first()
+    test_run_window_ends_when_its_timer_runs()
     test_run_cancel_while_due_waits()
+    test_throttle_ends_on_its_own_timer()
     test_run_timed_on_arrival()
     test_run_handle_job()
     test_listeners_on_cron_by_default()

@@ -369,8 +369,8 @@ class Actions:
         input-map's lock, then runs those bindings outside it, the input
         timed when it was handed over. "timer" for a delayed fire of
         input-map's own, a combo's, a debounce's, a hold stage's: its
-        lookup ran when it was due, by its scheduler, or first in the lookup that
-        found it overdue, and the job runs the bindings it fired. The
+        lookup ran when its scheduler ran it, and the job runs the bindings
+        it fired. The
         default runs it here. A package
         overrides this to run jobs on threads of its own, keeping each
         source's jobs in order.

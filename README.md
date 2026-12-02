@@ -168,7 +168,7 @@ Listeners hear an input's event after its bindings, on the thread its job runs o
 
 An input is timed when it arrives, when `input_map_handle` is called, even if its job runs later: its duration, its mode's age, the combo window.
 
-Delayed fires (a combo's, a debounce's, a hold stage's, an edge debounce's) keep their deadlines. Each is decided on Talon's cron when it's due, and the bindings it fires are a job with `source` "timer". If cron is late, held by something slow, the next input to arrive decides any fire that was due before it first. So a second pop can't cancel the first pop's fire, or join it into a combo, once its window is over. A mode switch drops a combo's or an edge debounce's fire still waiting.
+Delayed fires (a throttle's end, a combo's, a debounce's, a hold stage's, an edge debounce's) are decided when their timer runs, on Talon's cron or the scheduler a package gives (`input_map_scheduler`), and the bindings they fire are a job with `source` "timer". A later input never decides one early. An input is timed when it arrives, after whatever held it up, so a stall that delayed it would otherwise change what it means: a parrot echo of one sound pushed past a throttle, two jumps from one sound. If the scheduler runs late, the window stays open as long, as the input was likely held up too. A mode switch drops a combo's or an edge debounce's fire still waiting.
 
 **Combo**
 ```talon

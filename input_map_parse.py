@@ -413,15 +413,14 @@ def key_options(key: str) -> dict:
 # (`at`), not when its job runs: its duration, its mode's age, a combo's
 # window.
 #
-# A delayed fire of input-map's own (`after`) keeps its deadline. It looks up
-# when it's due, on cron or the clock `input_map_scheduler` gives. Either can
-# be late, held by a slow binding or game
-# step, so any lookup that finds a fire overdue, due before its own time,
-# runs that fire's lookup first, in deadline order. The next input never
-# cancels a fire that was due before it arrived, nor joins it into a combo.
-# The bindings a fire fires are a "timer" job. One found overdue inside a job
-# already running, an input's, runs its bindings in that job, first: Talon
-# never calls an action from inside itself, so it can't be a job of its own.
+# A delayed fire of input-map's own (`after`) looks up when its timer runs, on
+# cron or the clock `input_map_scheduler` gives, never sooner from a later
+# input. An input's time is when it arrived, after whatever held it up, so
+# deciding a window from it would let a stall change what was meant. A late
+# timer keeps its window open as long.
+# The bindings a fire fires are a "timer" job. One run inside a job already
+# running runs its bindings in that job: Talon never calls an action from
+# inside itself, so it can't be a job of its own.
 
 state_lock = threading.RLock()
 _local = threading.local()
@@ -499,8 +498,7 @@ def _run_fires(fires: list):
 def locked(fn, at: float = None):
     """`fn()` under the lock, then what it fired, outside it. `at`: when
     what it looks up happened, an input's arrival, now when left out.
-    Delayed fires due by then run their lookups first. Inside another
-    lookup, the outer one runs what this fires."""
+    Inside another lookup, the outer one runs what this fires."""
     if getattr(_local, "fires", None) is not None:
         with state_lock:
             return fn()
@@ -508,7 +506,6 @@ def locked(fn, at: float = None):
     _local.at = time.monotonic() if at is None else at
     try:
         with state_lock:
-            _run_overdue(_local.at)
             result = fn()
     finally:
         _local.fires = None
@@ -519,10 +516,12 @@ def locked(fn, at: float = None):
 # Delayed fires
 
 class Timer:
-    """A delayed fire of input-map's own, on its scheduler. It runs once:
-    when due, or sooner from a lookup that finds it overdue. A cancel
-    holds even once the scheduler has fired it, until its lookup has the
-    lock."""
+    """A delayed fire of input-map's own, on its scheduler. It runs once,
+    when its scheduled run comes, never sooner from a later input: an
+    input is timed when it arrives, after whatever held it up, so a window
+    decided from it would let a stall change what was meant. A late
+    scheduler keeps the window open as long. A cancel holds even once the
+    scheduler has fired it, until its lookup has the lock."""
     __slots__ = ("deadline", "lookup", "fires_bindings", "cancelled", "job", "order")
 
     def __init__(self, deadline: float, lookup, fires_bindings: bool, order: int):
@@ -561,15 +560,16 @@ def cancel(timer):
             _schedule_cancel(timer.job)
 
 def _due(timer):
-    """When `timer` is due: it and every fire due before it,
-    overdue, in deadline order, then what they fired"""
-    locked(lambda: None, at=max(time.monotonic(), timer.deadline))
+    """When `timer`'s scheduled run comes: it and every fire due by now,
+    in deadline order, then what they fired"""
+    at = max(time.monotonic(), timer.deadline)
+    locked(lambda: _run_due(at), at=at)
 
-def _run_overdue(at: float):
+def _run_due(at: float):
     """Under the lock: the lookup of each fire due by `at`, in deadline
     order, each timed at its deadline. Its bindings go out as a "timer"
-    job once the lock is let go, before the rest of what's looked up.
-    Inside a job already running they run in it, first."""
+    job once the lock is let go. Inside a job already running they run
+    in it."""
     while _timers and _timers[0].deadline <= at:
         timer = heapq.heappop(_timers)
         if timer.cancelled:
