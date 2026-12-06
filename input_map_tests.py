@@ -3004,7 +3004,8 @@ def test_lock_lookup_reads_one_mode():
 @contextlib.contextmanager
 def _scheduler_held():
     """input-map's scheduler held: each timer's run waits in the list it
-    gives until the test runs it. What's left runs at the end."""
+    gives until the test runs it. What's left runs at the end, still on
+    the held scheduler, since a run can cancel its own held job."""
     runs = []
     real_after, real_cancel = input_map_parse._schedule_after, input_map_parse._schedule_cancel
     input_map_parse._schedule_after = lambda ms, fn: (runs.append(fn), ("held", fn))[1]
@@ -3013,9 +3014,11 @@ def _scheduler_held():
     try:
         yield runs
     finally:
-        input_map_parse._schedule_after, input_map_parse._schedule_cancel = real_after, real_cancel
-        while runs:
-            runs.pop(0)()
+        try:
+            while runs:
+                runs.pop(0)()
+        finally:
+            input_map_parse._schedule_after, input_map_parse._schedule_cancel = real_after, real_cancel
 
 def test_run_window_ends_when_its_timer_runs():
     print("Testing a window ends when its timer runs, never decided early by a later input...")
