@@ -11,7 +11,7 @@ lock (`state_lock`). Listeners hear a mode change once it's let go.
 import time
 from talon import actions
 from .input_map import InputMap, InputMapEvent
-from .input_map_parse import build_legend, mode_entries, state_lock, locked, fire
+from .input_map_parse import build_legend, mode_entries, state_lock, locked, fire, same_callback, notify
 
 # Registry of channel name -> InputMap instance
 _channels: dict[str, InputMap] = {}
@@ -160,9 +160,9 @@ def channel_event_unregister(channel: str, on_input: callable):
         try:
             _channel_callbacks[channel].remove(on_input)
         except ValueError:
-            # Try to find by name if reference was lost
+            # A hot reload made a new function
             for subscriber in _channel_callbacks[channel]:
-                if subscriber.__name__ == on_input.__name__:
+                if same_callback(subscriber, on_input):
                     _channel_callbacks[channel].remove(subscriber)
                     break
 
@@ -171,5 +171,4 @@ def channel_event_trigger(channel: str, event: InputMapEvent):
     """Trigger event callbacks for a specific channel."""
     with state_lock:
         callbacks = list(_channel_callbacks.get(channel, ()))
-    for callback in callbacks:
-        callback(event)
+    notify(callbacks, event)

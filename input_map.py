@@ -28,6 +28,8 @@ from .input_map_parse import (
     MODE_AGE,
     RELEASE_SUFFIXES,
     state_lock,
+    same_callback,
+    notify,
     locked,
     fire,
     run_event,
@@ -810,18 +812,16 @@ def input_map_event_unregister(on_input: callable):
         try:
             event_subscribers.remove(on_input)
         except ValueError:
-            # we may have lost the reference
-            # see if the callback looks like one of the subscribers
+            # A hot reload made a new function
             for subscriber in event_subscribers:
-                if subscriber.__name__ == on_input.__name__:
+                if same_callback(subscriber, on_input):
                     event_subscribers.remove(subscriber)
                     break
 
 def input_map_event_trigger(event: InputMapEvent):
     with state_lock:
         subscribers = list(event_subscribers)
-    for on_input_subscriber in subscribers:
-        on_input_subscriber(event)
+    notify(subscribers, event)
 
 def _mode_changed(mode: str):
     """Listeners hear it once the lock is let go"""

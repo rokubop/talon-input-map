@@ -464,6 +464,26 @@ def now() -> float:
     at = getattr(_local, "at", None)
     return time.monotonic() if at is None else at
 
+def same_callback(a, b) -> bool:
+    """`a` and `b` are one callback, also across a hot reload, which makes a
+    new function: same module and qualified name. Lambdas only by identity."""
+    if a == b:
+        return True
+    name = getattr(a, "__qualname__", "")
+    return bool(
+        name and "<lambda>" not in name
+        and name == getattr(b, "__qualname__", "")
+        and getattr(a, "__module__", "") == getattr(b, "__module__", "")
+    )
+
+def notify(callbacks, event):
+    """Each callback gets `event`. One that raises is printed, the rest still run."""
+    for callback in callbacks:
+        try:
+            callback(event)
+        except Exception:
+            traceback.print_exc()
+
 def fire(call):
     """`call()` once the lookup running on this thread lets go of the lock,
     in the order fired. Outside a lookup, now."""
