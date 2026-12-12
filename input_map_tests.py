@@ -627,6 +627,56 @@ def test_channel_events_outlive_registration():
     channel_unregister(name)
     print()
 
+def test_event_subscribers():
+    print("Testing event subscribers: a reloaded callback, one that raises...")
+
+    heard = []
+
+    def make(module):
+        # A hot reload makes a new function: same module and name
+        scope = {"__name__": module, "heard": heard}
+        exec("def on_input(event):\n    heard.append(__name__)", scope)
+        return scope["on_input"]
+
+    def boom(event):
+        raise RuntimeError("test: a subscriber that raises")
+
+    name = "test_events_subscribers"
+    if name in _channels:
+        channel_unregister(name)
+    channel_register(name, {"pop": ("Click", lambda: None)})
+    a, b = make("user.a"), make("user.b")
+    channel_event_register(name, a)
+    channel_event_register(name, b)
+    channel_event_unregister(name, make("user.a"))
+    channel_handle(name, "pop")
+    assert heard == ["user.b"], f"Failed: want only b after a's reloaded unregister, got {heard}"
+    print("  ✓ Channel unregister finds a reloaded callback, not another module's of the same name")
+
+    channel_event_unregister(name, b)
+    channel_event_register(name, boom)
+    channel_event_register(name, b)
+    heard.clear()
+    channel_handle(name, "pop")
+    assert heard == ["user.b"], f"Failed: a raising subscriber stopped the rest, got {heard}"
+    print("  ✓ A channel subscriber that raises doesn't stop the rest")
+    channel_event_unregister(name, boom)
+    channel_event_unregister(name, b)
+    channel_unregister(name)
+
+    a, b = make("user.a"), make("user.b")
+    input_map_core.input_map_event_register(boom)
+    input_map_core.input_map_event_register(a)
+    input_map_core.input_map_event_register(b)
+    input_map_core.input_map_event_unregister(make("user.a"))
+    heard.clear()
+    input_map_core.input_map_event_trigger(None)
+    assert heard == ["user.b"], f"Failed: want only b, past the raising one, got {heard}"
+    print("  ✓ The same for input_map's own subscribers")
+    input_map_core.input_map_event_unregister(boom)
+    input_map_core.input_map_event_unregister(b)
+    print()
+
 def test_parse_condition():
     print("Testing parse_condition...")
 
@@ -3363,6 +3413,7 @@ def _run_tests():
     test_channel_get_legend()
     test_channel_events()
     test_channel_events_outlive_registration()
+    test_event_subscribers()
 
     # Single tests
     test_normalize_single_map_simple()
