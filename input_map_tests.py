@@ -677,6 +677,60 @@ def test_event_subscribers():
     input_map_core.input_map_event_unregister(b)
     print()
 
+def test_mode_change_on_setup():
+    print("Testing a mode change as a new map is set up...")
+
+    heard = []
+
+    def on_event(event):
+        heard.append((event.type, event.mode if event.type == "mode_change" else event.input))
+
+    modal = {"other": {"pop": ("Other", lambda: None)}, "default": {"pop": ("Click", lambda: None)}}
+    flat = {"pop": ("Click", lambda: None)}
+    maps = [modal]
+    saved = input_map_core._context_map
+    input_map_core._context_map = lambda: maps[0]
+    input_map_reset()
+    input_map_core.input_map_event_register(on_event)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            input_map_handle("pop")
+            input_map_handle("pop")
+        assert heard == [("mode_change", "default"), ("input", "pop"), ("input", "pop")], \
+            f"Failed: want default's mode change before the first input only, got {heard}"
+        print("  ✓ A new map's first mode, before its first input, once")
+
+        heard.clear()
+        maps[0] = flat
+        with contextlib.redirect_stdout(io.StringIO()):
+            input_map_handle("pop")
+        assert heard == [("mode_change", ""), ("input", "pop")], f"Failed: got {heard}"
+        print("  ✓ Empty for a map without modes")
+    finally:
+        input_map_core.input_map_event_unregister(on_event)
+        input_map_core._context_map = saved
+        input_map_reset()
+
+    channel = "_test_mode_change_on_setup"
+    heard.clear()
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        channel_event_register(channel, on_event)
+    _assert_clean(printed.getvalue())
+    print("  ✓ Listening on a channel before it's registered says nothing")
+    try:
+        channel_register(channel, {"tut": {"pop": ("Tut", lambda: None)}})
+        assert heard == [("mode_change", "tut")], f"Failed: got {heard}"
+        channel_unregister(channel)
+        channel_register(channel, flat)
+        assert heard == [("mode_change", "tut"), ("mode_change", "")], f"Failed: got {heard}"
+    finally:
+        channel_event_unregister(channel, on_event)
+        channel_unregister(channel)
+        _channel_callbacks.pop(channel, None)
+    print("  ✓ A channel's listeners hear its first mode as it's registered")
+    print()
+
 def test_parse_condition():
     print("Testing parse_condition...")
 
@@ -3414,6 +3468,7 @@ def _run_tests():
     test_channel_events()
     test_channel_events_outlive_registration()
     test_event_subscribers()
+    test_mode_change_on_setup()
 
     # Single tests
     test_normalize_single_map_simple()

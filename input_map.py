@@ -8,7 +8,7 @@ from talon import Module, actions, cron, settings
 
 EVENT_TYPES = {
     "input": "An input fired its binding.",
-    "mode_change": "",
+    "mode_change": "A mode set, cycled or reverted to, or a new map's first mode as it's set up. Empty for a map without modes.",
 }
 
 
@@ -797,6 +797,7 @@ def input_map_handle(
         if input_map_saved.input_map_user_ref != input_map:
             print("init input map")
             input_map_saved.setup(input_map)
+            _mode_changed(input_map_saved.current_mode or "")
         input_map_saved.lookup(input_name, power=power, f0=f0, f1=f1, f2=f2, x=x, y=y, value=value)
 
     at = time.monotonic()

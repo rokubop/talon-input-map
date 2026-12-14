@@ -29,8 +29,9 @@ def _instance(channel: str) -> InputMap:
 
 
 def channel_register(channel: str, input_map: dict):
-    """Register an input map under a channel name."""
-    with state_lock:
+    """Register an input map under a channel name. Its listeners hear its
+    first mode as a mode change."""
+    def register():
         if channel in _channels:
             print(f"input_map_channel: '{channel}' already registered, keeping existing")
             return
@@ -39,6 +40,8 @@ def channel_register(channel: str, input_map: dict):
             channel_event_trigger(channel, event)
         instance = InputMap(input_map, event_trigger=event_trigger)
         _channels[channel] = instance
+        _mode_changed(channel, instance.current_mode or "")
+    locked(register)
 
 
 def channel_unregister(channel: str):
@@ -145,10 +148,6 @@ def channel_get_legend(channel: str, mode: str = None) -> dict[str, str]:
 def channel_event_register(channel: str, on_input: callable):
     """Register an event callback for a channel, registered yet or not."""
     with state_lock:
-        if channel not in _channels and channel not in _channel_callbacks:
-            known = ", ".join(sorted(_channels)) or "none"
-            print(f"input_map_channel: listening on '{channel}', which isn't registered yet "
-                  f"(registered: {known})")
         _channel_callbacks.setdefault(channel, []).append(on_input)
 
 
