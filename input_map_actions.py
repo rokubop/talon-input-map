@@ -44,6 +44,10 @@ from .input_map_parse import (build_legend, mode_entries, parse_key, key_options
 from .input_map_tests import run_tests
 
 mod = Module()
+
+# input_map_scheduler's default. A bare `return None` compiles as an empty
+# body, which Talon refuses to run
+CRON = None
 _talon_path_cache = {}
 
 @mod.action_class
@@ -393,7 +397,7 @@ class Actions:
         with a clock of its own overrides it: after(ms, fn) gives a job,
         cancel(job). fn may run on any thread.
         """
-        return None
+        return CRON
 
     def input_map_run_coroutine(coroutine: object):
         """

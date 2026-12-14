@@ -732,12 +732,13 @@ def input_map_throttle(time_ms: int, single_input: str, command: callable, throt
     """Throttle the command once every time_ms. Under the lock."""
     if throttle_busy.get(single_input):
         return
-    throttle_busy[single_input] = True
-    command()
 
     def unthrottle():
         throttle_busy[single_input] = False
+    # Scheduled first: a release that can't be scheduled never leaves it busy
     _after(time_ms, unthrottle, fires_bindings=False)
+    throttle_busy[single_input] = True
+    command()
 
 def input_map_debounce(time_ms: int, id: str, command: callable, debounce_busy: dict):
     """Debounce. For start/stop pairs, if the counterpart has a pending debounce
