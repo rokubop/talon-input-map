@@ -95,7 +95,10 @@ class InputMap():
         self.base_inputs = None
         self.pending_combo = None
         self.combo_window = "300ms"
-        self.unique_combos = set()
+        self.throttle_ms = {}
+        self.combo_tail_throttle_ms = 90
+        self._combo_tail = None
+        self._combo_tail_job = None
         self._mode_cache = {}
         self._throttle_busy = {}
         self._debounce_busy = {}
@@ -197,7 +200,7 @@ class InputMap():
             self._active_region = {}
             self.base_inputs = cached["base_input_set"]
             self.base_pairs = cached["base_pairs"]
-            self.unique_combos = cached["unique_combos"]
+            self.throttle_ms = cached["throttle_ms"]
             self.chord_commands = cached["chord_commands"]
             self.has_chords = cached["has_chords"]
             self.has_dur = cached["has_dur"]
@@ -217,6 +220,7 @@ class InputMap():
             self._edge_debounce_jobs = {}
             combo_window = settings.get("user.input_map_combo_window", 300)
             self.combo_window = f"{combo_window}ms"
+            self.combo_tail_throttle_ms = settings.get("user.input_map_combo_tail_throttle_ms", 90)
             return
 
         commands = input_map.get("commands", {}) if "commands" in input_map else input_map
@@ -237,7 +241,7 @@ class InputMap():
         self._active_region = {}
         self.base_inputs = categorized["base_input_set"]
         self.base_pairs = categorized["base_pairs"]
-        self.unique_combos = categorized["unique_combos"]
+        self.throttle_ms = categorized["throttle_ms"]
         self.chord_commands = categorized["chord_commands"]
         self.has_chords = categorized["has_chords"]
         self.has_dur = categorized["has_dur"]
@@ -260,6 +264,7 @@ class InputMap():
 
         combo_window = settings.get("user.input_map_combo_window", 300)
         self.combo_window = f"{combo_window}ms"
+        self.combo_tail_throttle_ms = settings.get("user.input_map_combo_tail_throttle_ms", 90)
 
     @_under_lock
     def setup(self, input_map):
@@ -477,20 +482,30 @@ class InputMap():
             if not throttled:
                 self._trigger_event(combo_chain, command)
             action_func()
-
-            # if our combo ends in a continuous input, we should force
-            # a throttle so there is clear separation between the combo
-            # and a followup input.
-            if combo_chain in self.unique_combos:
-                last_input = combo_chain.split(' ')[-1]
-                if last_input in self.base_pairs:
-                    input_map_throttle(90, last_input, lambda: None, self._throttle_busy)
-                    input_map_throttle(90, f"{last_input}_stop", lambda: None, self._throttle_busy)
-                    input_map_throttle(90, f"{last_input}_up", lambda: None, self._throttle_busy)
+            self._hold_back_combo_tail(combo_chain, input_name)
         finally:
             if clear_chain:
                 self.combo_chain = ""
                 self.pending_combo = None
+
+    def _hold_back_combo_tail(self, chain: str, input_name: str):
+        """A combo fired on `chain`. Its last input, `input_name`, is ignored
+        for user.input_map_combo_tail_throttle_ms, or for its own throttle if
+        longer. So a noise that wobbles as it ends doesn't fire again on its own."""
+        if " " not in chain:
+            return
+        if self._combo_tail_job:
+            _cancel(self._combo_tail_job)
+        self._combo_tail = self._combo_tail_job = None
+        ms = max(self.combo_tail_throttle_ms, self.throttle_ms.get(input_name, 0))
+        if ms <= 0:
+            return
+
+        def release():
+            self._combo_tail = self._combo_tail_job = None
+        # Scheduled first: a release that can't be scheduled never leaves it held back
+        self._combo_tail_job = _after(ms, release, fires_bindings=False)
+        self._combo_tail = input_name
 
     def _execute_immediate_variable_pattern(self):
         self.combo_chain = ""
@@ -668,38 +683,51 @@ class InputMap():
                 self._debounce_busy[f"{input_name}_up"] = False
                 return
 
+        # The last input of a combo that just fired, again: the same noise
+        # ending, not a new one. Dropped before it can touch a waiting combo.
+        if input_name == self._combo_tail:
+            return
+
         if self.combo_job:
             _cancel(self.combo_job)
             self.combo_job = None
 
         self.combo_chain = self.combo_chain + f" {input_name}" if self.combo_chain else input_name
+        chain = self.combo_chain
 
-        if self._try_chord_dispatch(self.combo_chain):
+        if self._try_chord_dispatch(chain):
             self.combo_chain = ""
             self.pending_combo = None
+            self._hold_back_combo_tail(chain, input_name)
             return
 
-        if self.combo_chain in self.delayed_commands or (self.has_conditions and self.combo_chain in self.delayed_conditional):
-            if self.combo_chain in self.immediate_commands:
+        if chain in self.delayed_commands or (self.has_conditions and chain in self.delayed_conditional):
+            if chain in self.immediate_commands:
                 # possible if we have a ":now" defined
                 self._execute_immediate_command(input_name, clear_chain=False)
             self._prepare_delayed_command()
-        elif self.has_conditions and self.combo_chain in self.immediate_conditional:
-            matched = self._dispatch_conditional(self.combo_chain, self.immediate_conditional)
-            if not matched and self.combo_chain in self.immediate_commands:
+            # From this input, not from when the combo fires: a repeat inside the window is the same noise
+            self._hold_back_combo_tail(chain, input_name)
+        elif self.has_conditions and chain in self.immediate_conditional:
+            matched = self._dispatch_conditional(chain, self.immediate_conditional)
+            if not matched and chain in self.immediate_commands:
                 self._execute_immediate_command(input_name)
             else:
                 self.combo_chain = ""
                 self.pending_combo = None
-        elif self.combo_chain in self.immediate_commands:
-            if self._could_be_variable_pattern_start(self.combo_chain):
+                if matched:
+                    self._hold_back_combo_tail(chain, input_name)
+        elif chain in self.immediate_commands:
+            if self._could_be_variable_pattern_start(chain):
                 self._execute_potential_combo()
             else:
                 self._execute_immediate_command(input_name)
-        elif self.has_variables and self._try_variable_patterns(self.combo_chain, self.immediate_variable_patterns):
+        elif self.has_variables and self._try_variable_patterns(chain, self.immediate_variable_patterns):
             self._execute_immediate_variable_pattern()
-        elif self.has_variables and self._try_variable_patterns(self.combo_chain, self.delayed_variable_patterns):
+            self._hold_back_combo_tail(chain, input_name)
+        elif self.has_variables and self._try_variable_patterns(chain, self.delayed_variable_patterns):
             self._execute_delayed_variable_command()
+            self._hold_back_combo_tail(chain, input_name)
         # Fallback to single input_name commands
         elif self.has_conditions and input_name in self.immediate_conditional:
             if self.pending_combo:

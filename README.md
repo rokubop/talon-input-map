@@ -181,6 +181,8 @@ parrot(cluck): user.input_map_handle("cluck")
 ```
 Combo window is `user.input_map_combo_window` (300ms default).
 
+After a combo fires, its last input is ignored for `user.input_map_combo_tail_throttle_ms` (90ms default), or for that input's own throttle if longer. A noise that wobbles as it ends then doesn't fire again on its own: `pop hiss` doesn't become `pop hiss` + `hiss`.
+
 **Now**
 ```py
 "pop:now":   ("jump start", lambda: actions.user.jump_start()),
@@ -335,6 +337,7 @@ A key that can't work prints why and what to write instead, and is skipped. The 
 ```talon
 settings():
     user.input_map_combo_window = 300     # ms to wait for a combo
+    user.input_map_combo_tail_throttle_ms = 90  # ms a combo's last input is ignored after it, 0 = only its throttle
     user.input_map_init_window = 300      # window a bare ":init" covers
     user.input_map_edge_debounce_ms = 0   # edge transition debounce, 0 = off
 ```

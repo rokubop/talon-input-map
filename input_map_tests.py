@@ -3698,26 +3698,77 @@ def test_key_release_only_mapped():
     print()
 
 def test_key_combo_hold_back():
-    print("Testing the 90ms hold-back after a combo ending in a continuous noise...")
+    print("Testing the hold-back of a combo's last input...")
 
     executed = []
     input_map, printed = _load({
         "pop hiss": ("combo", lambda: executed.append("combo")),
-        "hiss:th_90": ("scroll", lambda: executed.append("scroll")),
-        "hiss_stop": ("stop", lambda: None),
+        "hiss": ("scroll", lambda: executed.append("scroll")),
     })
     _assert_clean(printed)
+    input_map.combo_tail_throttle_ms = 90
     input_map.execute("pop")
     input_map.execute("hiss")
     assert executed == ["combo"], f"Failed: got {executed}"
     input_map.execute("hiss")
     assert executed == ["combo"], f"Failed: hiss inside 90ms should be held back, got {executed}"
-    print("  ✓ hiss right after the combo doesn't fire")
+    print("  ✓ hiss right after the combo doesn't fire, with no throttle or stop of its own")
 
     actions.sleep("120ms")
     input_map.execute("hiss")
     assert executed == ["combo", "scroll"], f"Failed: got {executed}"
     print("  ✓ hiss after 90ms fires")
+
+    executed = []
+    input_map, printed = _load({
+        "pop hiss": ("combo", lambda: executed.append("combo")),
+        "hiss:th_200": ("scroll", lambda: executed.append("scroll")),
+        "hiss_stop": ("stop", lambda: executed.append("stop")),
+    })
+    _assert_clean(printed)
+    input_map.combo_tail_throttle_ms = 90
+    input_map.execute("pop")
+    input_map.execute("hiss")
+    input_map.execute("hiss_stop")
+    assert executed == ["combo", "stop"], f"Failed: a stop isn't held back, got {executed}"
+    actions.sleep("120ms")
+    input_map.execute("hiss")
+    assert executed == ["combo", "stop"], f"Failed: hiss inside its own 200ms throttle should be held back, got {executed}"
+    print("  ✓ The input's own throttle holds it back when longer")
+
+    actions.sleep("120ms")
+    input_map.execute("hiss")
+    assert executed == ["combo", "stop", "scroll"], f"Failed: got {executed}"
+    print("  ✓ hiss after its throttle fires")
+
+    executed = []
+    input_map, printed = _load({
+        "pop hiss": ("combo", lambda: executed.append("combo")),
+        "hiss": ("scroll", lambda: executed.append("scroll")),
+    })
+    _assert_clean(printed)
+    input_map.combo_tail_throttle_ms = 0
+    input_map.execute("pop")
+    input_map.execute("hiss")
+    input_map.execute("hiss")
+    assert executed == ["combo", "scroll"], f"Failed: 0 should hold nothing back, got {executed}"
+    print("  ✓ 0 holds back nothing")
+
+    executed = []
+    input_map, printed = _load({
+        "pop hiss": ("combo", lambda: executed.append("combo")),
+        "pop hiss pop": ("long", lambda: executed.append("long")),
+        "hiss": ("scroll", lambda: executed.append("scroll")),
+    })
+    _assert_clean(printed)
+    input_map.combo_tail_throttle_ms = 90
+    input_map.combo_window = "300ms"
+    input_map.execute("pop")
+    input_map.execute("hiss")
+    input_map.execute("hiss")
+    actions.sleep("350ms")
+    assert executed == ["combo"], f"Failed: hiss inside a waiting combo's window should be held back, got {executed}"
+    print("  ✓ A combo waiting on its window holds its last input back too")
 
     print()
 

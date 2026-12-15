@@ -987,6 +987,18 @@ def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None
             hold_bases.add(base_combo)
     hold_stop_debounced = set()
 
+    # Each sound's own throttle. A combo ending in that sound starts it too.
+    throttle_ms = {}
+    for input in commands:
+        if has_chord(input) or has_variables(input):
+            continue
+        side = _parse_side(input)
+        if len(side["inputs"]) != 1:
+            continue
+        for seg in side["modifiers"]:
+            if seg["id"] == "th":
+                throttle_ms[side["base"]] = seg["ms"]
+
     immediate_commands = {}
     delayed_commands = {}
     immediate_variable_patterns = {}
@@ -996,7 +1008,6 @@ def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None
     base_pairs = set()
     combo_input_set = set()
     base_input_set = set()
-    unique_combos = set()
     base_input_map = {}
     active_commands = []
     variable_commands = []
@@ -1062,9 +1073,6 @@ def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None
                         base_pairs.add(inp0[:-len(suffix)])
                         break
 
-            if len(base_inputs) > 1:
-                unique_combos.add(base_combo)
-
             for base_input in base_inputs:
                 base_input_set.add(base_input)
 
@@ -1089,9 +1097,6 @@ def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None
                     if inp0.endswith(suffix):
                         base_pairs.add(inp0[:-len(suffix)])
                         break
-
-            if len(base_inputs) > 1:
-                unique_combos.add(base_combo)
 
             for base_input in base_inputs:
                 base_input_set.add(base_input)
@@ -1236,7 +1241,7 @@ def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None
         "delayed_conditional": delayed_conditional,
         "base_input_set": base_input_set,
         "base_pairs": base_pairs,
-        "unique_combos": unique_combos,
+        "throttle_ms": throttle_ms,
         "has_variables": has_vars,
         "has_conditions": has_conds,
         "edge_triggered_bases": edge_triggered_bases,
