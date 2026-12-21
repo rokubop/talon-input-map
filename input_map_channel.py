@@ -6,12 +6,14 @@ can be managed independently of Talon contexts. Multiple channels can be
 active simultaneously, each processing inputs independently.
 
 The registry and each channel's state are read and changed under input-map's
-lock (`state_lock`). Listeners hear a mode change once it's let go.
+lock (`state_lock`). Listeners hear a mode change once it's let go, through
+`input_map_run_event`.
 """
+import functools
 import time
 from talon import actions
 from .input_map import InputMap, InputMapEvent
-from .input_map_parse import build_legend, mode_entries, state_lock, locked, fire, same_callback, notify
+from .input_map_parse import build_legend, mode_entries, state_lock, locked, fire, run_event, same_callback, notify
 
 # Registry of channel name -> InputMap instance
 _channels: dict[str, InputMap] = {}
@@ -19,6 +21,9 @@ _channels: dict[str, InputMap] = {}
 # Per-channel event callbacks, kept apart from the channels: a listener
 # can subscribe before its channel exists, and outlives it.
 _channel_callbacks: dict[str, list[callable]] = {}
+
+# Channels an input was dropped on since they were last registered: said once
+_dropped: set[str] = set()
 
 
 def _instance(channel: str) -> InputMap:
@@ -28,26 +33,31 @@ def _instance(channel: str) -> InputMap:
     return _channels[channel]
 
 
-def channel_register(channel: str, input_map: dict):
-    """Register an input map under a channel name. Its listeners hear its
-    first mode as a mode change."""
+def channel_register(channel: str, input_map: dict, mode: str = None):
+    """Register an input map under a channel name, in place of one already
+    there, whose pending timers are cancelled. It starts in `mode` when it
+    has it, else in its first. Its listeners hear that as one mode change."""
     def register():
-        if channel in _channels:
-            print(f"input_map_channel: '{channel}' already registered, keeping existing")
-            return
-        # Create event trigger that uses per-channel callbacks
-        def event_trigger(event: dict):
+        def event_trigger(event: InputMapEvent):
             channel_event_trigger(channel, event)
-        instance = InputMap(input_map, event_trigger=event_trigger)
+        instance = InputMap(event_trigger=event_trigger)
+        instance.setup(input_map, mode)
+        old = _channels.get(channel)
         _channels[channel] = instance
+        _dropped.discard(channel)
+        if old is not None:
+            old.close()
         _mode_changed(channel, instance.current_mode or "")
     locked(register)
 
 
 def channel_unregister(channel: str):
-    """Remove a channel from the registry. Its event callbacks stay."""
+    """Remove a channel from the registry, its pending timers cancelled. Its
+    event callbacks stay."""
     with state_lock:
-        _channels.pop(channel, None)
+        instance = _channels.pop(channel, None)
+        if instance is not None:
+            instance.close()
 
 
 def channel_list() -> list[str]:
@@ -79,19 +89,37 @@ def channel_handle(
     value: float = None
 ):
     """Execute input handling for a specific channel, as an "input" job,
-    timed now"""
+    timed now. On a channel not registered it's dropped, said once until
+    the channel is registered."""
     at = time.monotonic()
     with state_lock:
-        instance = _instance(channel)
-    instance.execute(input_name, power=power, f0=f0, f1=f1, f2=f2, x=x, y=y, value=value, at=at)
+        instance = _channels.get(channel)
+    if instance is None:
+        _drop(channel, input_name)
+        return
+    instance.execute(input_name, power, f0, f1, f2, x, y, value, at)
+
+
+def _drop(channel: str, input_name: str):
+    with state_lock:
+        if channel in _dropped:
+            return
+        _dropped.add(channel)
+    print(f"input_map_channel: '{input_name}' dropped, channel '{channel}' isn't registered")
+
+
+def channel_handler(channel: str):
+    """`handler(name, power=None, f0=None, f1=None, f2=None, x=None, y=None,
+    value=None)`: `channel_handle` for `channel`, a plain call. Fetched once,
+    it skips an action dispatch per input. It finds the channel at each call,
+    so it holds across a register in place or before one."""
+    return functools.partial(channel_handle, channel)
 
 
 def _mode_changed(channel: str, mode: str):
-    """Listeners hear it once the lock is let go"""
-    fire(lambda: channel_event_trigger(channel, InputMapEvent(
-        type="mode_change",
-        mode=mode,
-    )))
+    """Listeners hear it once the lock is let go, through `input_map_run_event`"""
+    event = InputMapEvent(type="mode_change", mode=mode)
+    fire(lambda: run_event(lambda: channel_event_trigger(channel, event)))
 
 
 def channel_mode_set(channel: str, mode: str):

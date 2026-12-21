@@ -29,6 +29,7 @@ from .input_map_channel import (
     channel_list,
     channel_get,
     channel_handle,
+    channel_handler,
     channel_mode_set,
     channel_mode_get,
     channel_mode_cycle,
@@ -425,25 +426,165 @@ def test_channel_register_unregister():
     print()
 
 def test_channel_re_registration():
-    print("Testing channel re-registration warning...")
+    print("Testing channel registered again, in place...")
 
-    # Clean up
-    if "test_reregister" in _channels:
-        channel_unregister("test_reregister")
+    name = "test_reregister"
+    channel_unregister(name)
+    executed, heard = [], []
 
-    executed = []
+    def on_event(event):
+        if event.type == "mode_change":
+            heard.append(event.mode)
     config1 = {"pop": ("first", lambda: executed.append("first"))}
     config2 = {"pop": ("second", lambda: executed.append("second"))}
 
-    channel_register("test_reregister", config1)
-    channel_register("test_reregister", config2)  # Should warn and keep first
+    channel_event_register(name, on_event)
+    try:
+        channel_register(name, config1)
+        channel_register(name, config2)
+        channel_handle(name, "pop")
+        assert executed == ["second"], f"Failed: got {executed}"
+        assert heard == ["", ""], f"Failed: want one mode change per register, got {heard}"
+        print("  ✓ The second map replaces the first, one mode change each")
 
-    # Execute and verify first config is kept
-    channel_handle("test_reregister", "pop")
-    assert executed == ["first"], f"Failed: got {executed}"
-    print("  ✓ Re-registration keeps original channel")
+        modal = {"default": {"pop": ("a", lambda: None)}, "combat": {"pop": ("b", lambda: None)}}
+        heard.clear()
+        channel_register(name, modal, "combat")
+        assert channel_mode_get(name) == "combat", f"Failed: got {channel_mode_get(name)}"
+        channel_register(name, modal, "missing")
+        assert channel_mode_get(name) == "default", f"Failed: got {channel_mode_get(name)}"
+        assert heard == ["combat", "default"], f"Failed: got {heard}"
+        print("  ✓ It starts in the mode given when the map has it, else its first")
+    finally:
+        channel_event_unregister(name, on_event)
+        channel_unregister(name)
+    print()
 
-    channel_unregister("test_reregister")
+def test_channel_register_cancels_old_timers():
+    print("Testing a channel's pending timers cancelled as it's replaced or unregistered...")
+
+    name = "_test_channel_timers"
+    calls = []
+    config = {
+        "pop": ("pop", lambda: calls.append("pop")),
+        "pop pop": ("double", lambda: calls.append("double")),
+        "hiss:dur>=100": ("held", lambda: calls.append("held")),
+        "sh": ("sh", lambda: None),
+        "sh_stop:db_100": ("sh stop", lambda: calls.append("sh stop")),
+        "tut cluck": ("combo", lambda: calls.append("combo")),
+        "cluck": ("cluck", lambda: calls.append("cluck")),
+    }
+    for end, how in ((channel_unregister, "unregistered"),
+                     (lambda n: channel_register(n, {"pop": ("other", lambda: None)}), "replaced")):
+        calls.clear()
+        channel_unregister(name)
+        with _scheduler_held() as runs:
+            channel_register(name, config)
+            instance = _channels[name]
+            for sound in ("hiss", "sh", "sh_stop", "tut", "cluck", "pop"):
+                channel_handle(name, sound)
+            assert instance._combo_tail_job is not None, "Failed: no combo tail to cancel"
+            end(name)
+            assert instance.closed, "Failed: the old map wasn't closed"
+            while runs:
+                runs.pop(0)()
+        assert calls == ["combo"], f"Failed: a timer fired after the channel was {how}, got {calls}"
+        print(f"  ✓ Combo window, hold stage, debounce and combo tail never fire once {how}")
+    channel_unregister(name)
+
+    calls.clear()
+    with _jobs_kept() as kept:
+        channel_register(name, config)
+        channel_handle(name, "cluck")
+        channel_unregister(name)
+        for _source, job in kept:
+            job()
+    assert calls == [], f"Failed: an input queued for an unregistered channel fired, got {calls}"
+    print("  ✓ An input still queued for it does nothing")
+    print()
+
+def test_channel_unregistered_drops():
+    print("Testing an input on a channel that isn't registered...")
+
+    name = "_test_channel_drops"
+    channel_unregister(name)
+    calls = []
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        channel_handle(name, "pop")
+        channel_handle(name, "hiss")
+    said = printed.getvalue()
+    assert said.count("dropped") == 1 and name in said, f"Failed: want one warning, got:\n{said}"
+    print("  ✓ Dropped, said once, never raised")
+
+    channel_register(name, {"pop": ("pop", lambda: calls.append("pop"))})
+    channel_handle(name, "pop")
+    assert calls == ["pop"], f"Failed: got {calls}"
+    channel_unregister(name)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        channel_handle(name, "pop")
+    assert printed.getvalue().count("dropped") == 1, f"Failed: got:\n{printed.getvalue()}"
+    print("  ✓ Said again once the channel was registered and let go")
+    print()
+
+def test_channel_handler():
+    print("Testing a channel's handler...")
+
+    name = "_test_channel_handler"
+    channel_unregister(name)
+    got = []
+    handle = channel_handler(name)
+    with contextlib.redirect_stdout(io.StringIO()):
+        handle("pop")
+    print("  ✓ Fetched before its channel is registered, an input is dropped")
+
+    channel_register(name, {
+        "pop": ("pop", lambda power: got.append(("pop", power))),
+        "hiss": ("hiss", lambda: got.append(("hiss", None))),
+        "hiss_stop": ("stop", lambda: got.append(("hiss_stop", None))),
+    })
+    try:
+        handle("pop", 12.0, 100.0, 200.0, 300.0)
+        handle("hiss")
+        handle("hiss_stop")
+        assert got == [("pop", 12.0), ("hiss", None), ("hiss_stop", None)], f"Failed: got {got}"
+        print("  ✓ Plain, _stop and parrot values reach the channel")
+
+        got.clear()
+        channel_register(name, {"pop": ("again", lambda: got.append("again"))})
+        handle("pop")
+        assert got == ["again"], f"Failed: got {got}"
+        print("  ✓ Holds across a register in place")
+    finally:
+        channel_unregister(name)
+    print()
+
+def test_channel_mode_change_through_run_event():
+    print("Testing a channel's mode change goes through input_map_run_event...")
+
+    name = "_test_channel_run_event"
+    channel_unregister(name)
+    through, heard = [], []
+
+    def on_event(event):
+        heard.append(event.mode)
+    saved = input_map_parse._run_event
+    input_map_parse._run_event = lambda call: (through.append(call), call())
+    channel_event_register(name, on_event)
+    try:
+        channel_register(name, {"default": {"pop": ("a", lambda: None)}, "combat": {"pop": ("b", lambda: None)}})
+        channel_mode_set(name, "combat")
+        channel_mode_revert(name)
+        channel_mode_cycle(name)
+        assert heard == ["default", "combat", "default", "combat"], f"Failed: got {heard}"
+        assert len(through) == 4, f"Failed: want each through input_map_run_event, got {len(through)}"
+        print("  ✓ Register, set, revert and cycle each tell listeners through it")
+    finally:
+        input_map_parse._run_event = saved
+        channel_event_unregister(name, on_event)
+        channel_unregister(name)
+        _channel_callbacks.pop(name, None)
     print()
 
 def test_channel_get():
@@ -3469,6 +3610,10 @@ def _run_tests():
     test_channel_events_outlive_registration()
     test_event_subscribers()
     test_mode_change_on_setup()
+    test_channel_register_cancels_old_timers()
+    test_channel_unregistered_drops()
+    test_channel_handler()
+    test_channel_mode_change_through_run_event()
 
     # Single tests
     test_normalize_single_map_simple()

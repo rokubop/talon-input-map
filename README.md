@@ -442,6 +442,19 @@ Instead of the context approach, you can use channels to have multiple input map
     noise.register("hiss", lambda active: actions.user.input_map_channel_handle_bool("combat", "hiss", active))
     ```
 
+5. Registering a channel again replaces its map, starting in the mode given when the new map has it. Unregistering cancels its pending combos, holds and debounces. An input on a channel that isn't registered is dropped, with one warning.
+    ```py
+    actions.user.input_map_channel_register("combat", combat_map, "defensive")
+    ```
+
+6. For code that handles many inputs, fetch a plain callable once. Each input then skips an action call:
+    ```py
+    handle = actions.user.input_map_channel_handler("combat")
+    handle("pop")
+    handle("pop", power, f0, f1, f2)
+    handle("gaze", x=gaze_x, y=gaze_y)
+    ```
+
 ## Single actions
 
 ```py

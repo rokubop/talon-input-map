@@ -22,6 +22,7 @@ from .input_map_channel import (
     channel_list,
     channel_get,
     channel_handle,
+    channel_handler,
     channel_mode_set,
     channel_mode_get,
     channel_mode_cycle,
@@ -408,9 +409,11 @@ class Actions:
 
     # Channel-based input map actions
 
-    def input_map_channel_register(channel: str, input_map: dict):
+    def input_map_channel_register(channel: str, input_map: dict, mode: str = None):
         """
-        Register an input map under a channel name.
+        Register an input map under a channel name, in place of one already
+        registered there. It starts in `mode` when it has it, else in its
+        first mode.
 
         Example:
         ```py
@@ -420,13 +423,31 @@ class Actions:
         actions.user.input_map_channel_register("navigation", my_input_map)
         ```
         """
-        channel_register(channel, input_map)
+        channel_register(channel, input_map, mode)
 
     def input_map_channel_unregister(channel: str):
         """
-        Remove a channel from the registry.
+        Remove a channel from the registry. Its pending combos, holds and
+        debounces never fire.
         """
         channel_unregister(channel)
+
+    def input_map_channel_handler(channel: str) -> object:
+        """
+        A plain callable that handles an input on a channel, for code that
+        calls it often: fetched once, each input skips an action call.
+        `handler(name, power=None, f0=None, f1=None, f2=None, x=None, y=None, value=None)`.
+        It finds the channel at each call, so it can be fetched before the
+        channel is registered and holds across a register in its place.
+
+        Example:
+        ```py
+        handle = actions.user.input_map_channel_handler("navigation")
+        handle("pop")
+        handle("pop", power, f0, f1, f2)
+        ```
+        """
+        return channel_handler(channel)
 
     def input_map_channel_list() -> list[str]:
         """

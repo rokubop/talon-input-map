@@ -103,6 +103,7 @@ class InputMap():
         self._throttle_busy = {}
         self._debounce_busy = {}
         self._event_trigger = event_trigger
+        self.closed = False
         if input_map is not None:
             self.setup(input_map)
 
@@ -267,11 +268,15 @@ class InputMap():
         self.combo_tail_throttle_ms = settings.get("user.input_map_combo_tail_throttle_ms", 90)
 
     @_under_lock
-    def setup(self, input_map):
+    def setup(self, input_map, mode: str = None):
+        """`input_map` set up in `mode` when it has it, else "default", else
+        its first mode"""
         self.input_map_user_ref = input_map
         self._mode_cache = {}
         self.current_mode = None
-        if "default" in input_map:
+        if mode and isinstance(input_map.get(mode), dict):
+            self.setup_mode(mode)
+        elif "default" in input_map:
             self.setup_mode("default")
         else:
             first_key = next(iter(input_map), None)
@@ -279,6 +284,28 @@ class InputMap():
                 self.setup_mode(first_key)
             else:
                 self.setup_mode(None)
+
+    @_under_lock
+    def close(self):
+        """Its pending timers cancelled: combo window, hold stages, debounces,
+        edge debounces, combo tail. An input still queued for it does nothing."""
+        self.closed = True
+        _cancel(self.combo_job)
+        _cancel(self._combo_tail_job)
+        self.combo_job = self._combo_tail_job = self._combo_tail = None
+        self.combo_chain = ""
+        self.pending_combo = None
+        for hold in self._holds.values():
+            for job in hold["jobs"]:
+                _cancel(job)
+        self._holds = {}
+        for job in self._edge_debounce_jobs.values():
+            _cancel(job)
+        self._edge_debounce_jobs = {}
+        for key, job in self._debounce_busy.items():
+            if job:
+                _cancel(job)
+                self._debounce_busy[key] = False
 
     def _delayed_combo_execute(self):
         if self.combo_job:
@@ -584,8 +611,8 @@ class InputMap():
         under the lock, then the bindings it fired. Timed when it arrives,
         here or `at`, however late its job runs."""
         at = time.monotonic() if at is None else at
-        run_job(lambda: locked(lambda: self.lookup(input_name, power=power, f0=f0, f1=f1, f2=f2,
-                                                   x=x, y=y, value=value), at), "input")
+        run_job(lambda: locked(lambda: self.closed or self.lookup(input_name, power, f0, f1, f2,
+                                                                  x, y, value), at), "input")
 
     def lookup(
         self,
