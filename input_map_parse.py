@@ -969,6 +969,30 @@ def _release_base(base_combo: str) -> str:
             return base_combo[:-len(suffix)]
     return ""
 
+# What an input set to say a phrase keeps of its own binding
+_PHRASE_KEEPS = ("now", "th")
+
+# Swapped by tests
+_say_phrase = lambda phrase: actions.user.input_map_run_phrase(phrase)
+
+def with_phrases(commands: dict, phrases: dict) -> dict:
+    """Swaps each input's own bindings, releases too, for its phrase. Combos
+    and chords stay."""
+    for name, phrase in phrases.items():
+        kept, out = {}, {}
+        for key, action in commands.items():
+            side = parse_key(key)
+            if side["chord"] or name not in (side["base"], side["release_of"]):
+                out[key] = action
+            elif side["base"] == name:
+                for m in side["modifiers"]:
+                    if m["id"] in _PHRASE_KEEPS:
+                        kept.setdefault(m["id"], m["text"])
+        key = ":".join([name, *(kept[k] for k in _PHRASE_KEEPS if k in kept)])
+        out[key] = (phrase, lambda phrase=phrase: _say_phrase(phrase))
+        commands = out
+    return commands
+
 def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None, hold_gate=None):
     """hold_gate(base, fn): wraps a debounced stop of a 'dur>=N' start, so the
     hold ends when the stop does and the stop fires only if a stage did."""

@@ -35,6 +35,9 @@ from .input_map_channel import (
     channel_mode_cycle,
     channel_mode_revert,
     channel_get_legend,
+    channel_phrase_set,
+    channel_phrase_clear,
+    channel_phrases,
     channel_event_register,
     channel_event_unregister,
     _channels,
@@ -734,6 +737,108 @@ def test_channel_events():
 
     channel_unregister("test_events")
 
+
+@contextlib.contextmanager
+def _phrases_said():
+    """What `input_map_run_phrase` is asked to say, in place of saying it"""
+    said = []
+    saved = input_map_parse._say_phrase
+    input_map_parse._say_phrase = said.append
+    try:
+        yield said
+    finally:
+        input_map_parse._say_phrase = saved
+
+def test_channel_phrases():
+    print("Testing inputs set to say a phrase...")
+
+    name = "_test_phrases"
+    ran, events = [], []
+    on_event = lambda event: events.append((event.type, event.mode, event.input, event.label))
+    move = {
+        "ah:th_60": ("click", lambda: ran.append("click")),
+        "ah_stop": ("release", lambda: ran.append("release")),
+        "oh": ("stop", lambda: ran.append("stop")),
+        "tut ah": ("combo", lambda: ran.append("combo")),
+    }
+    with _phrases_said() as said:
+        channel_register(name, {"default": move, "other": {"oh": ("other", lambda: ran.append("other"))}})
+        channel_event_register(name, on_event)
+        handle = channel_handler(name)
+        channel_phrase_set(name, "ah", "jump")
+        assert channel_phrases(name) == {"ah": "jump"}
+        assert events == [("phrase_change", "default", "", "")], f"Failed: got {events}"
+        handle("ah")
+        handle("ah")
+        handle("ah_stop")
+        handle("oh")
+        assert (said, ran) == (["jump"], ["stop"]), f"Failed: got {said} {ran}"
+        assert ("input", "default", "ah", "jump") in events, f"Failed: got {events}"
+        print("  ✓ Says it, its throttle kept, its release quiet, others as they were")
+
+        handle("tut")
+        handle("ah")
+        assert ran == ["stop", "combo"], f"Failed: got {ran}"
+        print("  ✓ Its combos stay")
+
+        legend = channel_get_legend(name)
+        assert legend["ah"] == "jump" and "ah stop" not in legend and legend["tut ah"] == "combo", f"Failed: got {legend}"
+        channel_mode_set(name, "other")
+        actions.sleep("110ms")
+        handle("ah")
+        assert said == ["jump", "jump"] and channel_get_legend(name)["ah"] == "jump", f"Failed: got {said}"
+        print("  ✓ In every mode, one that doesn't bind it too, and in the legend")
+
+        channel_register(name, {"default": move, "other": {}}, "default")
+        assert channel_phrases(name) == {"ah": "jump"}
+        actions.sleep("110ms")
+        handle("ah")
+        assert said == ["jump"] * 3, f"Failed: got {said}"
+        print("  ✓ Through a register in place")
+
+        events.clear()
+        channel_phrase_clear(name, "oh")
+        assert events == [], f"Failed: got {events}"
+        channel_phrase_clear(name)
+        actions.sleep("110ms")
+        ran.clear()
+        handle("ah")
+        handle("ah_stop")
+        assert (ran, channel_phrases(name)) == (["click", "release"], {}), f"Failed: got {ran}"
+        print("  ✓ Cleared, its own binding again")
+
+        channel_phrase_set(name, "ah", "jump")
+        channel_unregister(name)
+        channel_register(name, move)
+        assert channel_phrases(name) == {}
+        print("  ✓ Unregistered, it's gone")
+    channel_event_unregister(name, on_event)
+    channel_unregister(name)
+    print()
+
+def test_phrase_leaves_a_waiting_combo():
+    print("Testing a phrase set while a combo waits...")
+
+    ran = []
+    input_map, _printed = _load({
+        "tut": ("one", lambda: ran.append("one")),
+        "tut ee": ("two", lambda: ran.append("two")),
+        "ah": ("click", lambda: None),
+    })
+    input_map.execute("tut")
+    input_map.set_phrases({"ah": "jump"})
+    input_map.execute("ee")
+    assert ran == ["two"], f"Failed: got {ran}"
+    print("  ✓ It goes on")
+    print()
+
+def test_no_phrases_same_tables():
+    print("Testing a map with no phrases is built from the map itself...")
+
+    commands = {"ah": ("click", lambda: None)}
+    assert input_map_parse.with_phrases(commands, {}) is commands
+    print("  ✓ Same map")
+    print()
 
 def test_channel_events_outlive_registration():
     print("Testing channel events before and across registration...")
@@ -3608,6 +3713,9 @@ def _run_tests():
     test_channel_get_legend()
     test_channel_events()
     test_channel_events_outlive_registration()
+    test_channel_phrases()
+    test_phrase_leaves_a_waiting_combo()
+    test_no_phrases_same_tables()
     test_event_subscribers()
     test_mode_change_on_setup()
     test_channel_register_cancels_old_timers()

@@ -368,6 +368,19 @@ actions.user.input_map_channel_event_unregister("combat", on_input)
 
 Works globally across input map, channels, and singles. The channel variants only see one channel.
 
+## Say a phrase
+
+Make an input say one of your voice commands instead of its own binding:
+```talon
+pop <phrase>: user.input_map_phrase_set("pop", "{phrase}")
+```
+```py
+actions.user.input_map_phrase_clear("pop")  # back to its own binding, "" for all
+actions.user.input_map_phrases()            # {"pop": "jump"}
+```
+
+Applies in every mode. Throttle and combos stay, the release does nothing. Listeners get a `phrase_change` event. Channels have the same: `input_map_channel_phrase_set(channel, input, phrase)`.
+
 ## Mode actions
 
 ```py

@@ -10,6 +10,9 @@ from .input_map import (
     input_map_event_trigger,
     input_map_get,
     input_map_reset,
+    input_map_phrase_set,
+    input_map_phrase_clear,
+    input_map_phrases,
     input_map_run_coroutine,
     input_map_run_event,
     input_map_run,
@@ -28,6 +31,9 @@ from .input_map_channel import (
     channel_mode_cycle,
     channel_mode_revert,
     channel_get_legend,
+    channel_phrase_set,
+    channel_phrase_clear,
+    channel_phrases,
     channel_event_register,
     channel_event_unregister,
     channel_event_trigger,
@@ -40,7 +46,7 @@ from .input_map_single import (
     single_mode_revert,
     single_get_legend,
 )
-from .input_map_parse import (build_legend, mode_entries, parse_key, key_options, check_commands,
+from .input_map_parse import (build_legend, mode_entries, with_phrases, parse_key, key_options, check_commands,
                               set_default_init_window)
 from .input_map_tests import run_tests
 
@@ -217,6 +223,31 @@ class Actions:
         """
         return input_map_mode_revert()
 
+    def input_map_phrase_set(input_name: str, phrase: str):
+        """
+        Set an input to say a phrase in place of its own binding, in every
+        mode, until it's cleared or another map takes over. Its throttle, its
+        combos and its chords stay. Its release does nothing meanwhile.
+
+        Example:
+        ```talon
+        pop <phrase>: user.input_map_phrase_set("pop", "{phrase}")
+        ```
+        """
+        input_map_phrase_set(input_name, phrase)
+
+    def input_map_phrase_clear(input_name: str = ""):
+        """
+        An input's own binding again, or every input's when left out.
+        """
+        input_map_phrase_clear(input_name)
+
+    def input_map_phrases() -> dict[str, str]:
+        """
+        The inputs set to say a phrase, {input: phrase}.
+        """
+        return input_map_phrases()
+
     def input_map_get_legend(
         input_map: dict[str, tuple[str, callable]] = None,
         mode: str = None,
@@ -231,10 +262,12 @@ class Actions:
         - If input_map not provided, uses current active input_map
         - If mode specified, uses that mode
         """
+        phrases = {}
         if not input_map:
             input_map = actions.user.input_map()
-        return build_legend(mode_entries(input_map, mode,
-                                         lambda: actions.user.input_map_mode_get()))
+            phrases = input_map_phrases()
+        return build_legend(with_phrases(mode_entries(input_map, mode,
+                                                      lambda: actions.user.input_map_mode_get()), phrases))
 
     def input_map_event_register(on_input: callable):
         """
@@ -347,7 +380,7 @@ class Actions:
             mode: The mode the event says. Defaults to the current mode
             channel: A channel's listeners instead of the global ones,
                 whether the channel is registered or not
-            event_type: "input" or "mode_change". Type: input_map.event_type
+            event_type: "input", "mode_change" or "phrase_change". Type: input_map.event_type
 
         Example:
         ```py
@@ -399,6 +432,13 @@ class Actions:
         cancel(job). fn may run on any thread.
         """
         return CRON
+
+    def input_map_run_phrase(phrase: str):
+        """
+        Say the phrase an input is set to (`input_map_phrase_set`). A package
+        that runs bindings its own way overrides this.
+        """
+        actions.mimic(phrase)
 
     def input_map_run_coroutine(coroutine: object):
         """
@@ -547,6 +587,27 @@ class Actions:
         ```
         """
         return channel_mode_revert(channel)
+
+    def input_map_channel_phrase_set(channel: str, input_name: str, phrase: str):
+        """
+        Set a channel's input to say a phrase in place of its own binding, in
+        every mode, until it's cleared or the channel unregistered. Its
+        throttle, its combos and its chords stay. Its release does nothing
+        meanwhile.
+        """
+        channel_phrase_set(channel, input_name, phrase)
+
+    def input_map_channel_phrase_clear(channel: str, input_name: str = ""):
+        """
+        An input's own binding again, or every input's when left out.
+        """
+        channel_phrase_clear(channel, input_name)
+
+    def input_map_channel_phrases(channel: str) -> dict[str, str]:
+        """
+        The channel's inputs set to say a phrase, {input: phrase}.
+        """
+        return channel_phrases(channel)
 
     def input_map_channel_get_legend(channel: str, mode: str = None) -> dict[str, str]:
         """

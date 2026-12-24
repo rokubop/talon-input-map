@@ -13,7 +13,7 @@ import functools
 import time
 from talon import actions
 from .input_map import InputMap, InputMapEvent
-from .input_map_parse import build_legend, mode_entries, state_lock, locked, fire, run_event, same_callback, notify
+from .input_map_parse import build_legend, mode_entries, with_phrases, state_lock, locked, fire, run_event, same_callback, notify
 
 # Registry of channel name -> InputMap instance
 _channels: dict[str, InputMap] = {}
@@ -35,14 +35,15 @@ def _instance(channel: str) -> InputMap:
 
 def channel_register(channel: str, input_map: dict, mode: str = None):
     """Register an input map under a channel name, in place of one already
-    there, whose pending timers are cancelled. It starts in `mode` when it
-    has it, else in its first. Its listeners hear that as one mode change."""
+    there, whose pending timers are cancelled and whose phrases stay. It
+    starts in `mode` when it has it, else in its first. Its listeners hear
+    that as one mode change."""
     def register():
         def event_trigger(event: InputMapEvent):
             channel_event_trigger(channel, event)
         instance = InputMap(event_trigger=event_trigger)
-        instance.setup(input_map, mode)
         old = _channels.get(channel)
+        instance.setup(input_map, mode, old.phrases if old is not None else None)
         _channels[channel] = instance
         _dropped.discard(channel)
         if old is not None:
@@ -170,7 +171,34 @@ def channel_get_legend(channel: str, mode: str = None) -> dict[str, str]:
     with state_lock:
         instance = _instance(channel)
         input_map, current = instance.input_map_user_ref, instance.current_mode
-    return build_legend(mode_entries(input_map, mode, lambda: current))
+        phrases = dict(instance.phrases)
+    return build_legend(with_phrases(mode_entries(input_map, mode, lambda: current), phrases))
+
+
+def _phrases_set(channel: str, change):
+    def run():
+        instance = _instance(channel)
+        phrases = dict(instance.phrases)
+        change(phrases)
+        if phrases == instance.phrases:
+            return
+        instance.set_phrases(phrases)
+        event = InputMapEvent(type="phrase_change", mode=instance.current_mode or "")
+        fire(lambda: run_event(lambda: channel_event_trigger(channel, event)))
+    locked(run)
+
+
+def channel_phrase_set(channel: str, input_name: str, phrase: str):
+    _phrases_set(channel, lambda phrases: phrases.update({input_name: phrase}))
+
+
+def channel_phrase_clear(channel: str, input_name: str = ""):
+    _phrases_set(channel, lambda phrases: phrases.pop(input_name, None) if input_name else phrases.clear())
+
+
+def channel_phrases(channel: str) -> dict:
+    with state_lock:
+        return dict(_instance(channel).phrases)
 
 
 def channel_event_register(channel: str, on_input: callable):

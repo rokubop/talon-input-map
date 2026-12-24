@@ -9,6 +9,7 @@ from talon import Module, actions, cron, settings
 EVENT_TYPES = {
     "input": "An input fired its binding.",
     "mode_change": "A mode set, cycled or reverted to, or a new map's first mode as it's set up. Empty for a map without modes.",
+    "phrase_change": "An input set to say a phrase, or back to its own binding: the legend changed.",
 }
 
 
@@ -21,6 +22,7 @@ class InputMapEvent:
     label: str = ""  # action label (e.g. "jump", "stop")
 from .input_map_parse import (
     categorize_commands,
+    with_phrases,
     match_variable_pattern,
     execute_variable_action,
     evaluate_conditions,
@@ -44,6 +46,33 @@ mod = Module()
 _REGION_ELSE = -1
 
 event_subscribers = []
+
+# InputMap's tables, by what `categorize_commands` calls each
+_TABLES = {
+    "immediate_commands": "immediate_commands",
+    "delayed_commands": "delayed_commands",
+    "immediate_variable_patterns": "immediate_variable_patterns",
+    "delayed_variable_patterns": "delayed_variable_patterns",
+    "has_variables": "has_variables",
+    "immediate_conditional": "immediate_conditional",
+    "delayed_conditional": "delayed_conditional",
+    "has_conditions": "has_conditions",
+    "_edge_triggered_bases": "edge_triggered_bases",
+    "_edge_else_actions": "edge_else_actions",
+    "has_edge_triggered": "has_edge_triggered",
+    "base_inputs": "base_input_set",
+    "base_pairs": "base_pairs",
+    "throttle_ms": "throttle_ms",
+    "chord_commands": "chord_commands",
+    "has_chords": "has_chords",
+    "has_dur": "has_dur",
+    "hold_stages": "hold_stages",
+    "_hold_stop_debounced": "hold_stop_debounced",
+    "_init_starts": "init_starts",
+    "_init_stops": "init_stops",
+    "_release_of": "release_of",
+    "has_mode_age": "has_mode_age",
+}
 
 _after = after
 _cancel = cancel
@@ -104,6 +133,8 @@ class InputMap():
         self._debounce_busy = {}
         self._event_trigger = event_trigger
         self.closed = False
+        # {input: phrase}. Built into the tables, so inputs never check it
+        self.phrases = {}
         if input_map is not None:
             self.setup(input_map)
 
@@ -225,6 +256,8 @@ class InputMap():
             return
 
         commands = input_map.get("commands", {}) if "commands" in input_map else input_map
+        if self.phrases:
+            commands = with_phrases(commands, self.phrases)
 
         set_default_init_window(settings.get("user.input_map_init_window", 300))
         categorized = categorize_commands(commands, self._throttle_busy, self._debounce_busy, context_ref=self._context, hold_gate=self._hold_gate)
@@ -268,9 +301,26 @@ class InputMap():
         self.combo_tail_throttle_ms = settings.get("user.input_map_combo_tail_throttle_ms", 90)
 
     @_under_lock
-    def setup(self, input_map, mode: str = None):
+    def set_phrases(self, phrases: dict):
+        """Rebuilds the mode's tables. Waiting combos, throttles and other
+        inputs' holds go on."""
+        for name in {*phrases, *self.phrases}:
+            self._end_hold(name)
+        self.phrases = dict(phrases)
+        self._mode_cache = {}
+        mode = self.current_mode
+        commands = self.input_map_user_ref[mode] if mode else self.input_map_user_ref
+        commands = with_phrases(commands.get("commands", commands), self.phrases)
+        made = categorize_commands(commands, self._throttle_busy, self._debounce_busy, context_ref=self._context, hold_gate=self._hold_gate)
+        for attr, key in _TABLES.items():
+            setattr(self, attr, made[key])
+        self._mode_cache[mode] = made
+
+    @_under_lock
+    def setup(self, input_map, mode: str = None, phrases: dict = None):
         """`input_map` set up in `mode` when it has it, else "default", else
         its first mode"""
+        self.phrases = dict(phrases or {})
         self.input_map_user_ref = input_map
         self._mode_cache = {}
         self.current_mode = None
@@ -834,6 +884,32 @@ def input_map_run_event(call):
     """`input_map_run_event`'s default: on cron, so a binding never waits on
     a listener"""
     cron.after("0ms", call)
+
+def _phrases_set(change):
+    input_map = _context_map()
+
+    def run():
+        if input_map_saved.input_map_user_ref != input_map:
+            input_map_saved.setup(input_map)
+            _mode_changed(input_map_saved.current_mode or "")
+        phrases = dict(input_map_saved.phrases)
+        change(phrases)
+        if phrases == input_map_saved.phrases:
+            return
+        input_map_saved.set_phrases(phrases)
+        event = InputMapEvent(type="phrase_change", mode=input_map_saved.current_mode or "")
+        fire(lambda: run_event(lambda: input_map_event_trigger(event)))
+    locked(run)
+
+def input_map_phrase_set(input_name: str, phrase: str):
+    _phrases_set(lambda phrases: phrases.update({input_name: phrase}))
+
+def input_map_phrase_clear(input_name: str = ""):
+    _phrases_set(lambda phrases: phrases.pop(input_name, None) if input_name else phrases.clear())
+
+def input_map_phrases() -> dict:
+    with state_lock:
+        return dict(input_map_saved.phrases)
 
 def input_map_run_coroutine(coroutine):
     print(f"input_map: async def {coroutine.__qualname__} didn't run: no package here runs async bindings")
