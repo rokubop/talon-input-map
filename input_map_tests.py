@@ -58,6 +58,7 @@ from .input_map_single import (
 import contextlib
 import io
 import queue
+import types
 import threading
 import time
 
@@ -830,6 +831,65 @@ def test_phrase_leaves_a_waiting_combo():
     input_map.execute("ee")
     assert ran == ["two"], f"Failed: got {ran}"
     print("  ✓ It goes on")
+    print()
+
+@contextlib.contextmanager
+def _voice(words, commands, enabled=True):
+    """`words` as the voice command running, None for none, and `commands` as
+    those active: what Talon was asked about, and what was refused"""
+    asked = []
+
+    def sim(phrase):
+        asked.append(phrase)
+        if phrase not in commands:
+            raise RuntimeError(f"Failed to parse: {phrase}")
+
+    def current_command__unstable():
+        if words is None:
+            raise IndexError
+        return None, types.SimpleNamespace(_unmapped=words.split())
+    fake = types.SimpleNamespace(
+        core=types.SimpleNamespace(current_command__unstable=current_command__unstable),
+        speech=types.SimpleNamespace(enabled=lambda: enabled))
+    saved = input_map_parse.actions, input_map_parse.speech_system
+    input_map_parse.actions = fake
+    input_map_parse.speech_system = types.SimpleNamespace(_sim=sim)
+    try:
+        yield asked
+    finally:
+        input_map_parse.actions, input_map_parse.speech_system = saved
+
+def test_phrase_to_set():
+    print("Testing a phrase said for an input that isn't a command...")
+
+    to_set = input_map_parse.phrase_to_set
+    with _voice("pop par", {"bar"}) as asked:
+        assert to_set("par") is None and asked == ["par"], f"Failed: got {asked}"
+    with _voice("pop bar", {"bar"}) as asked:
+        assert to_set("bar") == "bar" and asked == ["bar"], f"Failed: got {asked}"
+    print("  ✓ Refused, and one that is a command set, asked once")
+
+    with _voice("pop Go left", {"go left"}):
+        assert to_set("Go left") == "go left"
+    with _voice("pop Le jump", {"jump"}):
+        assert to_set("Le jump") is None
+    print("  ✓ Capitals don't refuse a good one")
+
+    for words in (None, "wheel", "pop parry"):
+        with _voice(words, set()) as asked:
+            assert to_set("par") == "par" and asked == [], f"Failed: got {asked}"
+    print("  ✓ One set by code isn't checked")
+
+    with _voice("pop par", set(), enabled=False) as asked:
+        assert to_set("par") == "par" and asked == [], f"Failed: got {asked}"
+
+    def other_error(phrase):
+        raise RuntimeError("busy")
+    for broken in (types.SimpleNamespace(), types.SimpleNamespace(_sim=other_error)):
+        with _voice("pop par", set()):
+            input_map_parse.speech_system = broken
+            assert to_set("par") == "par"
+    print("  ✓ Set as it was said when speech is off or Talon can't tell")
     print()
 
 def test_no_phrases_same_tables():
@@ -3715,6 +3775,7 @@ def _run_tests():
     test_channel_events_outlive_registration()
     test_channel_phrases()
     test_phrase_leaves_a_waiting_combo()
+    test_phrase_to_set()
     test_no_phrases_same_tables()
     test_event_subscribers()
     test_mode_change_on_setup()

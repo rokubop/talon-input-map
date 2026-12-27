@@ -46,7 +46,7 @@ from .input_map_single import (
     single_mode_revert,
     single_get_legend,
 )
-from .input_map_parse import (build_legend, mode_entries, with_phrases, parse_key, key_options, check_commands,
+from .input_map_parse import (build_legend, mode_entries, with_phrases, phrase_to_set, parse_key, key_options, check_commands,
                               set_default_init_window)
 from .input_map_tests import run_tests
 
@@ -229,12 +229,19 @@ class Actions:
         mode, until it's cleared or another map takes over. Its throttle, its
         combos and its chords stay. Its release does nothing meanwhile.
 
+        A phrase you say that isn't a command now changes nothing, and
+        `input_map_phrase_refused` says so. One set by code isn't checked.
+
         Example:
         ```talon
         pop <phrase>: user.input_map_phrase_set("pop", "{phrase}")
         ```
         """
-        input_map_phrase_set(input_name, phrase)
+        to_set = phrase_to_set(phrase)
+        if to_set is None:
+            actions.user.input_map_phrase_refused(input_name, phrase)
+        else:
+            input_map_phrase_set(input_name, to_set)
 
     def input_map_phrase_clear(input_name: str = ""):
         """
@@ -440,6 +447,14 @@ class Actions:
         """
         actions.mimic(phrase)
 
+    def input_map_phrase_refused(input_name: str, phrase: str, channel: str = ""):
+        """
+        Say that an input kept what it had, as the phrase said for it isn't a
+        command. `channel` is "" for the main input map. A package that shows
+        this its own way overrides it.
+        """
+        actions.app.notify(f'"{phrase}" isn\'t a command, so {input_name} didn\'t change')
+
     def input_map_run_coroutine(coroutine: object):
         """
         Run a binding's coroutine, from an `async def`. A package that runs
@@ -593,9 +608,14 @@ class Actions:
         Set a channel's input to say a phrase in place of its own binding, in
         every mode, until it's cleared or the channel unregistered. Its
         throttle, its combos and its chords stay. Its release does nothing
-        meanwhile.
+        meanwhile. A phrase you say that isn't a command changes nothing, as
+        in `input_map_phrase_set`.
         """
-        channel_phrase_set(channel, input_name, phrase)
+        to_set = phrase_to_set(phrase)
+        if to_set is None:
+            actions.user.input_map_phrase_refused(input_name, phrase, channel)
+        else:
+            channel_phrase_set(channel, input_name, to_set)
 
     def input_map_channel_phrase_clear(channel: str, input_name: str = ""):
         """

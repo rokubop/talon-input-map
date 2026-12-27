@@ -9,7 +9,7 @@ import math
 import threading
 import time
 import traceback
-from talon import actions, cron
+from talon import actions, cron, speech_system
 
 # Key syntax. The parser and input_map_types() both read these.
 
@@ -992,6 +992,37 @@ def with_phrases(commands: dict, phrases: dict) -> dict:
         out[key] = (phrase, lambda phrase=phrase: _say_phrase(phrase))
         commands = out
     return commands
+
+def _just_said(phrase: str) -> bool:
+    """A voice command is running, and `phrase` is among the words said for it"""
+    try:
+        _command, capture = actions.core.current_command__unstable()
+        words = " ".join(capture._unmapped)
+    except Exception:
+        return False
+    return f" {phrase} ".lower() in f" {words} ".lower()
+
+def _is_command(phrase: str) -> bool:
+    """Talon reads `phrase` as commands active now, running none. True when
+    that can't be told."""
+    try:
+        if actions.speech.enabled():
+            speech_system._sim(phrase)
+    except RuntimeError as e:
+        return not str(e).startswith("Failed to parse")
+    except Exception:
+        return True
+    return True
+
+def phrase_to_set(phrase: str) -> str | None:
+    """`phrase` as an input should say it, None for one just said that isn't
+    a command. Dictation may capitalize a command's words, so lowercase is
+    tried too. One set by code isn't checked: its commands may not be active
+    yet."""
+    phrase = " ".join(phrase.split())
+    if not _just_said(phrase):
+        return phrase
+    return next((p for p in dict.fromkeys((phrase, phrase.lower())) if _is_command(p)), None)
 
 def categorize_commands(commands, throttle_busy, debounce_busy, context_ref=None, hold_gate=None):
     """hold_gate(base, fn): wraps a debounced stop of a 'dur>=N' start, so the
