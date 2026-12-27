@@ -4,49 +4,73 @@ Channel-based InputMap API for explicitly registered input maps.
 Unlike the context-based input_map(), channels are registered by name and
 can be managed independently of Talon contexts. Multiple channels can be
 active simultaneously, each processing inputs independently.
+
+The registry and each channel's state are read and changed under input-map's
+lock (`state_lock`). Listeners hear a mode change once it's let go, through
+`input_map_run_event`.
 """
+import functools
+import time
 from talon import actions
 from .input_map import InputMap, InputMapEvent
+from .input_map_parse import build_legend, mode_entries, with_phrases, state_lock, locked, fire, run_event, same_callback, notify
 
 # Registry of channel name -> InputMap instance
 _channels: dict[str, InputMap] = {}
 
-# Per-channel event callbacks
+# Per-channel event callbacks, kept apart from the channels: a listener
+# can subscribe before its channel exists, and outlives it.
 _channel_callbacks: dict[str, list[callable]] = {}
 
+# Channels an input was dropped on since they were last registered: said once
+_dropped: set[str] = set()
 
-def channel_register(channel: str, input_map: dict):
-    """Register an input map under a channel name."""
-    if channel in _channels:
-        print(f"input_map_channel: '{channel}' already registered, keeping existing")
-        return
-    _channel_callbacks[channel] = []
-    # Create event trigger that uses per-channel callbacks
-    def event_trigger(event: dict):
-        channel_event_trigger(channel, event)
-    instance = InputMap(input_map, event_trigger=event_trigger)
-    _channels[channel] = instance
+
+def _instance(channel: str) -> InputMap:
+    """Under the lock"""
+    if channel not in _channels:
+        raise ValueError(f"Channel '{channel}' not registered")
+    return _channels[channel]
+
+
+def channel_register(channel: str, input_map: dict, mode: str = None):
+    """Register an input map under a channel name, in place of one already
+    there, whose pending timers are cancelled and whose phrases stay. It
+    starts in `mode` when it has it, else in its first. Its listeners hear
+    that as one mode change."""
+    def register():
+        def event_trigger(event: InputMapEvent):
+            channel_event_trigger(channel, event)
+        instance = InputMap(event_trigger=event_trigger)
+        old = _channels.get(channel)
+        instance.setup(input_map, mode, old.phrases if old is not None else None)
+        _channels[channel] = instance
+        _dropped.discard(channel)
+        if old is not None:
+            old.close()
+        _mode_changed(channel, instance.current_mode or "")
+    locked(register)
 
 
 def channel_unregister(channel: str):
-    """Remove a channel from the registry."""
-    if channel in _channels:
-        del _channels[channel]
-    if channel in _channel_callbacks:
-        del _channel_callbacks[channel]
+    """Remove a channel from the registry, its pending timers cancelled. Its
+    event callbacks stay."""
+    with state_lock:
+        instance = _channels.pop(channel, None)
+        if instance is not None:
+            instance.close()
 
 
 def channel_list() -> list[str]:
     """Return list of registered channel names."""
-    return list(_channels.keys())
+    with state_lock:
+        return list(_channels.keys())
 
 
 def channel_get(channel: str, mode: str = None) -> dict:
     """Get input map dict for a channel/mode."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    instance = _channels[channel]
-    input_map = instance.input_map_user_ref
+    with state_lock:
+        input_map = _instance(channel).input_map_user_ref
     if mode:
         if mode in input_map:
             return input_map[mode]
@@ -65,148 +89,141 @@ def channel_handle(
     y: float = None,
     value: float = None
 ):
-    """Execute input handling for a specific channel."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    instance = _channels[channel]
-    instance.execute(input_name, power=power, f0=f0, f1=f1, f2=f2, x=x, y=y, value=value)
+    """Execute input handling for a specific channel, as an "input" job,
+    timed now. On a channel not registered it's dropped, said once until
+    the channel is registered."""
+    at = time.monotonic()
+    with state_lock:
+        instance = _channels.get(channel)
+    if instance is None:
+        _drop(channel, input_name)
+        return
+    instance.execute(input_name, power, f0, f1, f2, x, y, value, at)
+
+
+def _drop(channel: str, input_name: str):
+    with state_lock:
+        if channel in _dropped:
+            return
+        _dropped.add(channel)
+    print(f"input_map_channel: '{input_name}' dropped, channel '{channel}' isn't registered")
+
+
+def channel_handler(channel: str):
+    """`handler(name, power=None, f0=None, f1=None, f2=None, x=None, y=None,
+    value=None)`: `channel_handle` for `channel`, a plain call. Fetched once,
+    it skips an action dispatch per input. It finds the channel at each call,
+    so it holds across a register in place or before one."""
+    return functools.partial(channel_handle, channel)
+
+
+def _mode_changed(channel: str, mode: str):
+    """Listeners hear it once the lock is let go, through `input_map_run_event`"""
+    event = InputMapEvent(type="mode_change", mode=mode)
+    fire(lambda: run_event(lambda: channel_event_trigger(channel, event)))
 
 
 def channel_mode_set(channel: str, mode: str):
     """Set the mode for a specific channel."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    instance = _channels[channel]
-    if mode in instance.input_map_user_ref:
+    def mode_set():
+        instance = _instance(channel)
+        if mode not in instance.input_map_user_ref:
+            raise ValueError(f"Mode '{mode}' not found in channel '{channel}'")
         instance.setup_mode(mode)
-        channel_event_trigger(channel, InputMapEvent(
-            type="mode_change",
-            mode=mode,
-        ))
-    else:
-        raise ValueError(f"Mode '{mode}' not found in channel '{channel}'")
+        _mode_changed(channel, mode)
+    locked(mode_set)
 
 
 def channel_mode_get(channel: str) -> str:
     """Get the current mode for a specific channel."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    return _channels[channel].current_mode
+    with state_lock:
+        return _instance(channel).current_mode
 
 
 def channel_mode_revert(channel: str) -> str:
     """Revert to the previous mode for a specific channel."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    instance = _channels[channel]
-    if instance.previous_mode is not None:
-        instance.setup_mode(instance.previous_mode)
-        channel_event_trigger(channel, InputMapEvent(
-            type="mode_change",
-            mode=instance.current_mode,
-        ))
-    return instance.current_mode
+    def revert():
+        instance = _instance(channel)
+        if instance.previous_mode is not None:
+            instance.setup_mode(instance.previous_mode)
+            _mode_changed(channel, instance.current_mode)
+        return instance.current_mode
+    return locked(revert)
 
 
 def channel_mode_cycle(channel: str) -> str:
     """Cycle to the next mode for a specific channel."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    instance = _channels[channel]
-    modes = list(instance.input_map_user_ref.keys())
-    current_mode = instance.current_mode
-    if current_mode in modes:
-        current_index = modes.index(current_mode)
-        next_index = (current_index + 1) % len(modes)
-        next_mode = modes[next_index]
+    def cycle():
+        instance = _instance(channel)
+        modes = list(instance.input_map_user_ref.keys())
+        current_mode = instance.current_mode
+        if current_mode not in modes:
+            raise ValueError(f"Mode '{current_mode}' not found in channel '{channel}'")
+        next_mode = modes[(modes.index(current_mode) + 1) % len(modes)]
         instance.setup_mode(next_mode)
-        channel_event_trigger(channel, InputMapEvent(
-            type="mode_change",
-            mode=next_mode,
-        ))
+        _mode_changed(channel, next_mode)
         return next_mode
-    else:
-        raise ValueError(f"Mode '{current_mode}' not found in channel '{channel}'")
+    return locked(cycle)
 
 
 def channel_get_legend(channel: str, mode: str = None) -> dict[str, str]:
     """Get the legend for a channel's input map."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    instance = _channels[channel]
-    input_map = instance.input_map_user_ref
+    with state_lock:
+        instance = _instance(channel)
+        input_map, current = instance.input_map_user_ref, instance.current_mode
+        phrases = dict(instance.phrases)
+    return build_legend(with_phrases(mode_entries(input_map, mode, lambda: current), phrases))
 
-    first_key = next(iter(input_map), None)
-    is_modal = first_key and isinstance(input_map[first_key], dict)
-    if "default" in input_map or is_modal:
-        if mode is None:
-            mode = instance.current_mode
-        fallback = input_map.get("default", input_map.get(first_key, {}))
-        input_map = input_map.get(mode, fallback)
 
-    import re
+def _phrases_set(channel: str, change):
+    def run():
+        instance = _instance(channel)
+        phrases = dict(instance.phrases)
+        change(phrases)
+        if phrases == instance.phrases:
+            return
+        instance.set_phrases(phrases)
+        event = InputMapEvent(type="phrase_change", mode=instance.current_mode or "")
+        fire(lambda: run_event(lambda: channel_event_trigger(channel, event)))
+    locked(run)
 
-    # Collect all entries with labels
-    entries = []
-    for input_key, action_tuple in input_map.items():
-        if isinstance(action_tuple, tuple):
-            if len(action_tuple) == 0:
-                continue
-            label = action_tuple[0]
-        else:
-            label = action_tuple
-        if label == "":
-            continue
-        base = input_key.split(":")[0]
-        entries.append((input_key, base, label))
 
-    # Count how many entries share each base key
-    base_counts = {}
-    for _, base, _ in entries:
-        base_counts[base] = base_counts.get(base, 0) + 1
+def channel_phrase_set(channel: str, input_name: str, phrase: str):
+    _phrases_set(channel, lambda phrases: phrases.update({input_name: phrase}))
 
-    legend = {}
-    for input_key, base, label in entries:
-        if base_counts[base] > 1:
-            # Format modifier readably for display
-            modifier = input_key[len(base):]
-            modifier = re.sub(r":dur([<>=]+)(\d+)", r" \1 \2ms", modifier)
-            modifier = re.sub(r":(th|db|now)_?\d*", "", modifier)
-            display = f"{base}{modifier}".replace("_", " ")
-        else:
-            display = base.replace("_", " ")
-            # Strip all modifiers for single entries
-        legend[display] = label
 
-    return legend
+def channel_phrase_clear(channel: str, input_name: str = ""):
+    _phrases_set(channel, lambda phrases: phrases.pop(input_name, None) if input_name else phrases.clear())
+
+
+def channel_phrases(channel: str) -> dict:
+    with state_lock:
+        return dict(_instance(channel).phrases)
 
 
 def channel_event_register(channel: str, on_input: callable):
-    """Register an event callback for a specific channel."""
-    if channel not in _channels:
-        raise ValueError(f"Channel '{channel}' not registered")
-    if channel not in _channel_callbacks:
-        _channel_callbacks[channel] = []
-    _channel_callbacks[channel].append(on_input)
+    """Register an event callback for a channel, registered yet or not."""
+    with state_lock:
+        _channel_callbacks.setdefault(channel, []).append(on_input)
 
 
 def channel_event_unregister(channel: str, on_input: callable):
     """Unregister an event callback for a specific channel."""
-    if channel not in _channel_callbacks:
-        return
-    try:
-        _channel_callbacks[channel].remove(on_input)
-    except ValueError:
-        # Try to find by name if reference was lost
-        for subscriber in _channel_callbacks[channel]:
-            if subscriber.__name__ == on_input.__name__:
-                _channel_callbacks[channel].remove(subscriber)
-                break
+    with state_lock:
+        if channel not in _channel_callbacks:
+            return
+        try:
+            _channel_callbacks[channel].remove(on_input)
+        except ValueError:
+            # A hot reload made a new function
+            for subscriber in _channel_callbacks[channel]:
+                if same_callback(subscriber, on_input):
+                    _channel_callbacks[channel].remove(subscriber)
+                    break
 
 
 def channel_event_trigger(channel: str, event: InputMapEvent):
     """Trigger event callbacks for a specific channel."""
-    if channel not in _channel_callbacks:
-        return
-    for callback in _channel_callbacks[channel]:
-        callback(event)
+    with state_lock:
+        callbacks = list(_channel_callbacks.get(channel, ()))
+    notify(callbacks, event)
