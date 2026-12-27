@@ -381,6 +381,8 @@ actions.user.input_map_phrases()            # {"pop": "jump"}
 
 Applies in every mode. Throttle and combos stay, the release does nothing. Listeners get a `phrase_change` event. Channels have the same: `input_map_channel_phrase_set(channel, input, phrase)`.
 
+If you say a phrase that isn't a command, the input keeps what it had and a notification says so. A package can override `user.input_map_phrase_refused(input, phrase, channel)` to show it another way. A phrase set by code isn't checked.
+
 ## Mode actions
 
 ```py
