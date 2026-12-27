@@ -70,6 +70,8 @@ git clone https://github.com/rokubop/talon-input-map/
   - [Other actions](#other-actions)
   - [Channels - multiple input maps at the same time](#channels---multiple-input-maps-at-the-same-time)
   - [Single actions](#single-actions)
+  - [Checking keys](#checking-keys)
+  - [Override how things run](#override-how-things-run)
   - [Testing](#testing)
   - [Dependencies](#dependencies)
   - [More Talon packages](#more-talon-packages)
@@ -164,7 +166,7 @@ Each input is a job through `user.input_map_run(job, source)`, `source` "input":
 
 A binding runs once input-map has decided everything about its input. So a binding that switches modes changes what the next input does, not the input that ran it: that one's other bindings and its event are the mode it arrived in. Switching modes also forgets what the old mode was tracking, a hold's start say, so a stop that comes after the switch has no duration.
 
-Listeners hear an input's event after its bindings, on the thread its job runs on: in place by default, or wherever a package's `input_map_run` runs it.
+Listeners hear an input's event as it's recognized, before its bindings, through `user.input_map_run_event`: on Talon's cron by default, so a slow listener never holds up a binding.
 
 An input is timed when it arrives, when `input_map_handle` is called, even if its job runs later: its duration and its mode's age.
 
@@ -379,7 +381,7 @@ actions.user.input_map_phrase_clear("pop")  # back to its own binding, "" for al
 actions.user.input_map_phrases()            # {"pop": "jump"}
 ```
 
-Applies in every mode. Throttle and combos stay, the release does nothing. Listeners get a `phrase_change` event. Channels have the same: `input_map_channel_phrase_set(channel, input, phrase)`.
+Applies in every mode. Throttle and combos stay, the release does nothing. Listeners get a `phrase_change` event. Channels have the same: `input_map_channel_phrase_set(channel, input, phrase)`, `input_map_channel_phrase_clear(channel, input)` and `input_map_channel_phrases(channel)`.
 
 If you say a phrase that isn't a command, the input keeps what it had and a notification says so. A package can override `user.input_map_phrase_refused(input, phrase, channel)` to show it another way. A phrase set by code isn't checked.
 
@@ -509,6 +511,30 @@ pop_map = {
     },
 }
 ```
+
+## Checking keys
+
+For editors, previews and HUDs. Nothing here loads a map or runs a binding:
+
+| Action | |
+|--------|---|
+| `input_map_check(input_map)` | Every key that can't work, and why |
+| `input_map_key_parse(key)` | A key's inputs, chord and modifiers |
+| `input_map_key_options(key)` | What can still go on a key |
+| `input_map_types()` | Modifiers, condition variables and operators, with descriptions |
+| `input_map_event_simulate(input, label)` | Send listeners an event as if the input fired |
+
+## Override how things run
+
+Not for calling. A package overrides these to run things its own way:
+
+| Action | Default |
+|--------|---------|
+| `input_map_run(job, source)` | Runs an input's or a timer's job in place |
+| `input_map_run_event(call)` | Tells listeners, on Talon's cron |
+| `input_map_run_phrase(phrase)` | Says the phrase with `mimic` |
+| `input_map_run_coroutine(coroutine)` | Prints that nothing runs an `async def` |
+| `input_map_scheduler()` | None: timers run on Talon's cron |
 
 ## Testing
 

@@ -182,7 +182,7 @@ class Actions:
             }
         }
 
-        actions.user.input_map_mode("other")
+        actions.user.input_map_mode_set("other")
         ```
         """
         input_map_mode_set(mode)
